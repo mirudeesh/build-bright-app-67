@@ -26,6 +26,8 @@ serve(async (req) => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { "Allow": "POST" } });
+
   const startedAt = Date.now();
   const MIN_RESPONSE_MS = 200;
   const respond = async (body: unknown, status: number) => {
@@ -76,7 +78,9 @@ serve(async (req) => {
       return respond({ error: "No authorization header" }, 401);
     }
 
-    const token = authHeader.replace("Bearer ", "");
+    const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+    if (!match) return respond({ error: "Invalid authorization" }, 401);
+    const token = match[1];
     const { data: { user }, error: authError } = await supabase.auth.getUser(token);
 
     if (authError || !user) {
