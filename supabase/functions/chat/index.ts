@@ -334,23 +334,7 @@ serve(async (req) => {
           }
         }
       },
-      {
-        type: 'function',
-        function: {
-          name: 'verify_otp',
-          description: 'Verify a 6-digit OTP code sent to the user\'s email for authentication. Use this when a user says something like "verify my code 123456" or "my code is 123456" or just provides a 6-digit number.',
-          parameters: {
-            type: 'object',
-            properties: {
-              code: {
-                type: 'string',
-                description: 'The 6-digit OTP code to verify'
-              }
-            },
-            required: ['code']
-          }
-        }
-      }
+
     ];
 
     // Extract auth token from request
