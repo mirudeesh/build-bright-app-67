@@ -184,7 +184,7 @@ const Index = () => {
                   key={index}
                   role={message.role}
                   content={message.content}
-                  userAvatarUrl={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture}
+                  userAvatarUrl={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture || defaultAvatar}
                   userName={profile?.username || user?.user_metadata?.full_name || user?.email}
                 />
               ))}
