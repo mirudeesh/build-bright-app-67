@@ -15,6 +15,9 @@ serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
+  if (req.method !== "POST") {
+    return new Response("Method not allowed", { status: 405, headers: { ...corsHeaders, "Allow": "POST" } });
+  }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
   const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -56,13 +59,14 @@ serve(async (req) => {
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
     if (!resendApiKey) throw new Error("RESEND_API_KEY is not configured");
 
-    const authHeader = req.headers.get("Authorization");
-    if (!authHeader) {
+    const authHeader = req.headers.get("Authorization") ?? "";
+    const bearerMatch = authHeader.match(/^Bearer\s+(\S+)$/i);
+    if (!bearerMatch) {
       await audit(null, null, "send_unauthorized", "missing auth header");
       return jsonResponse({ error: "No authorization header" }, 401);
     }
 
-    const token = authHeader.replace("Bearer ", "");
+    const token = bearerMatch[1];
     const { data: { user }, error: authError } = await supabase.auth.getUser(token);
 
     if (authError || !user) {
