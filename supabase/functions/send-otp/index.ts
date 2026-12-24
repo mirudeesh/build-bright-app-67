@@ -88,7 +88,9 @@ serve(async (req) => {
     }
 
     // Generate 6-digit OTP
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const randomBytes = new Uint32Array(1);
+    crypto.getRandomValues(randomBytes);
+    const code = (100000 + (randomBytes[0] % 900000)).toString();
     const expiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000);
 
     // Invalidate any prior OTPs for this user
@@ -137,7 +139,7 @@ serve(async (req) => {
       `,
     });
 
-    console.log("OTP email sent:", emailResponse);
+    if (emailResponse.error) throw new Error("Failed to deliver verification email");
     await audit(user.id, user.email ?? null, "send_success");
 
     return jsonResponse({ success: true, message: "OTP sent to your email" }, 200);
