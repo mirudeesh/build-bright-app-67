@@ -100,9 +100,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       } else {
         sessionStorage.removeItem('liqueno_session_only');
       }
-      setOtpVerified(true);
-      setNeedsOtpVerification(false);
-      return { error: null, needsOtp: false };
+      // Password authentication is only the first factor. Do not grant app access
+      // until the server has verified the email OTP.
+      setOtpVerified(false);
+      setNeedsOtpVerification(true);
+      return { error: null, needsOtp: true };
     }
     
     return { error };
