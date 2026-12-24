@@ -87,19 +87,16 @@ const Onboarding = () => {
     setAvailability({ status: "checking" });
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("id")
-        .ilike("username", parsed.data)
-        .neq("id", user.id)
-        .maybeSingle();
+      const { data, error } = await supabase.functions.invoke("check-username", {
+        body: { username: parsed.data },
+      });
 
       if (cancelled) return;
-      if (error && error.code !== "PGRST116") {
+      if (error || typeof data?.available !== "boolean") {
         setAvailability({ status: "error", message: "Couldn't check availability" });
         return;
       }
-      setAvailability({ status: data ? "taken" : "available" });
+      setAvailability({ status: data.available ? "available" : "taken" });
     }, 400);
 
     return () => {
