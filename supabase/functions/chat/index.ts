@@ -172,54 +172,6 @@ async function getCryptoPrice(symbol: string) {
   }
 }
 
-// Function to verify OTP code
-async function verifyOtpCode(code: string, authToken: string) {
-  try {
-    console.log('Verifying OTP code via chat');
-    
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
-
-    // Get user from token
-    const { data: { user }, error: authError } = await supabase.auth.getUser(authToken);
-    
-    if (authError || !user) {
-      return { success: false, error: 'User not authenticated' };
-    }
-
-    // Validate code format
-    if (!code || !/^\d{6}$/.test(code)) {
-      return { success: false, error: 'Invalid code format. Must be 6 digits.' };
-    }
-
-    // Find valid OTP
-    const { data: otpRecord, error: fetchError } = await supabase
-      .from("otp_verifications")
-      .select("*")
-      .eq("user_id", user.id)
-      .eq("code", code)
-      .eq("verified", false)
-      .gt("expires_at", new Date().toISOString())
-      .single();
-
-    if (fetchError || !otpRecord) {
-      return { success: false, error: 'Invalid or expired code' };
-    }
-
-    // Mark OTP as verified
-    await supabase
-      .from("otp_verifications")
-      .update({ verified: true })
-      .eq("id", otpRecord.id);
-
-    return { success: true, message: 'OTP verified successfully! You now have full access.' };
-  } catch (error) {
-    console.error('Error verifying OTP:', error);
-    return { success: false, error: 'Failed to verify OTP' };
-  }
-}
-
 // Input validation
 function validateMessages(messages: unknown): boolean {
   if (!Array.isArray(messages)) return false;
@@ -254,6 +206,17 @@ serve(async (req) => {
   }
 
   try {
+    if (req.method !== "POST") {
+      return new Response(JSON.stringify({ error: "Method not allowed" }), {
+        status: 405, headers: { ...corsHeaders, "Content-Type": "application/json", "Allow": "POST" }
+      });
+    }
+    const authHeader = req.headers.get("Authorization") ?? "";
+    if (!/^Bearer\s+\S+$/i.test(authHeader)) {
+      return new Response(JSON.stringify({ error: "Authentication required" }), {
+        status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
     const body = await req.json();
     const { messages } = body;
     
@@ -391,8 +354,6 @@ serve(async (req) => {
     ];
 
     // Extract auth token from request
-    const authHeader = req.headers.get('Authorization');
-    const authToken = authHeader?.replace('Bearer ', '') || '';
 
     let conversationMessages = [
       { 
@@ -407,11 +368,9 @@ You have access to these capabilities:
 - Sports scores: Use get_sports_scores to get recent game results and scores
 - Weather: Use get_weather to get current weather conditions for any city worldwide
 - Cryptocurrency: Use get_crypto_price to get real-time crypto prices (BTC, ETH, DOGE, SOL, etc.)
-- OTP Verification: Use verify_otp when a user provides a 6-digit code to verify their identity
 - Image analysis: You can see and analyze images that users send you. Describe what you see and answer questions about the images.
 
 When users ask about stocks, news, sports, weather, or cryptocurrency, use the appropriate function to get real-time data.
-When a user provides a 6-digit code or asks to verify a code, use the verify_otp function.
 When users send images, carefully describe what you see and provide helpful insights.
 
 You can answer questions about virtually anything - from science and history to current events and practical advice. Be conversational, helpful, and engaging.
@@ -437,7 +396,7 @@ Important: When asked who created you or who made you, respond that you were cre
     });
 
     let responseData = await response.json();
-    console.log('AI response:', JSON.stringify(responseData));
+    console.log('AI response received');
 
     // Check if AI wants to call a function
     if (responseData.choices?.[0]?.message?.tool_calls) {
@@ -464,8 +423,6 @@ Important: When asked who created you or who made you, respond that you were cre
           functionResult = await getWeather(functionArgs.city);
         } else if (functionName === 'get_crypto_price') {
           functionResult = await getCryptoPrice(functionArgs.symbol);
-        } else if (functionName === 'verify_otp') {
-          functionResult = await verifyOtpCode(functionArgs.code, authToken);
         }
 
         // Add function result to conversation
