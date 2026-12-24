@@ -2,7 +2,7 @@
 
 ## Project info
 
-**URL**: https://lovable.dev/projects/61795872-d5ba-4dca-9e1d-4a60a332d73a
+https://liqueno.lovable.app
 
 ## How can I edit this code?
 
