@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Liqueno logo</title>
+  <defs>
+    <linearGradient id="violet" x1="80" y1="60" x2="420" y2="450" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C4A7FF"/><stop offset=".48" stop-color="#853BFF"/><stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="160" y1="90" x2="350" y2="390" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/><stop offset=".45" stop-color="#D9CCFF"/><stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <path d="M178 75c0-18 15-33 33-33h90v242c0 18-15 33-33 33h-90V75Z" fill="#11111B"/>
+  <path d="M178 75c0-18 15-33 33-33h90v242c0 18-15 33-33 33h-90V75Z" fill="url(#violet)" opacity=".9"/>
+  <path d="M178 272h242v66c0 42-34 76-76 76H254c-42 0-76-34-76-76v-66Z" fill="#11111B"/>
+  <path d="M178 272h242v66c0 42-34 76-76 76H254c-42 0-76-34-76-76v-66Z" fill="url(#violet)"/>
+  <path d="M60 300c77 65 246 33 345-47 42-34 60-72 48-100-20-45-105-51-197-14" fill="none" stroke="url(#shine)" stroke-width="19" stroke-linecap="round"/>
+  <path d="M450 61l13 32 32 13-32 13-13 32-13-32-32-13 32-13 13-32Z" fill="url(#violet)"/>
+</svg>

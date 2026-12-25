@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
-import liquenoLogo from "@/assets/liqueno-logo.png";
+import liquenoLogo from "@/assets/liqueno-logo.svg";
 import { Checkbox } from "@/components/ui/checkbox";
 import { z } from "zod";
 import { Shield, Mail, ArrowLeft, Loader2 } from "lucide-react";

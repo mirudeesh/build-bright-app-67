@@ -7,7 +7,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
-import liquenoLogo from "@/assets/liqueno-logo.png";
+import liquenoLogo from "@/assets/liqueno-logo.svg";
 
 interface ChatMessageProps {
   role: "user" | "assistant";
@@ -112,13 +112,13 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
             );
           },
           p({ children }) {
-            return <p className="my-1 font-semibold">{children}</p>;
+            return <p className="my-1 font-normal">{children}</p>;
           },
           ul({ children }) {
-            return <ul className="list-disc list-inside my-1 font-semibold">{children}</ul>;
+            return <ul className="list-disc list-inside my-1 font-normal">{children}</ul>;
           },
           ol({ children }) {
-            return <ol className="list-decimal list-inside my-1 font-semibold">{children}</ol>;
+            return <ol className="list-decimal list-inside my-1 font-normal">{children}</ol>;
           },
           li({ children }) {
             return <li className="my-0.5">{children}</li>;
@@ -136,7 +136,7 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
             );
           },
           strong({ children }) {
-            return <strong className="font-bold">{children}</strong>;
+            return <strong className="font-semibold text-primary">{children}</strong>;
           },
           blockquote({ children }) {
             return (

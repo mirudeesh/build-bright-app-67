@@ -9,7 +9,8 @@ import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
 import { Trash2, LogOut, User, Bot, Settings, ShieldCheck } from "lucide-react";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
-import liquenoLogo from "@/assets/liqueno-logo.png";
+import liquenoLogo from "@/assets/liqueno-logo.svg";
+import defaultAvatar from "@/assets/default-avatar.svg";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -127,7 +128,7 @@ const Index = () => {
                   className="flex items-center gap-2 px-2"
                 >
                   <Avatar className="h-7 w-7">
-                    <AvatarImage src={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture} alt="avatar" />
+                    <AvatarImage src={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture || defaultAvatar} alt="avatar" />
                     <AvatarFallback className="text-xs">
                       {(profile?.username || user?.user_metadata?.full_name || user?.user_metadata?.username || user?.email || "U").charAt(0).toUpperCase()}
                     </AvatarFallback>
@@ -183,7 +184,7 @@ const Index = () => {
                   key={index}
                   role={message.role}
                   content={message.content}
-                  userAvatarUrl={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture}
+                  userAvatarUrl={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture || defaultAvatar}
                   userName={profile?.username || user?.user_metadata?.full_name || user?.email}
                 />
               ))}

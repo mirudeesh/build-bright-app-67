@@ -8,8 +8,9 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { toast } from 'sonner';
-import { ArrowLeft, Upload, Download } from 'lucide-react';
-import liquenoLogo from '@/assets/liqueno-logo.png';
+import { ArrowLeft, Upload, Download, Trash2 } from 'lucide-react';
+import liquenoLogo from '@/assets/liqueno-logo.svg';
+import defaultAvatar from '@/assets/default-avatar.svg';
 
 const Profile = () => {
   const { user } = useAuth();
@@ -79,12 +80,20 @@ const Profile = () => {
       }
 
       const file = event.target.files[0];
-      const fileExt = file.name.split('.').pop();
-      const filePath = `${user?.id}/${Math.random()}.${fileExt}`;
+      const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+      if (!allowedTypes.includes(file.type)) {
+        throw new Error('Choose a JPG, PNG, or WebP image.');
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        throw new Error('Image must be 5 MB or smaller.');
+      }
+      if (!user?.id) throw new Error('You must be signed in to upload an avatar.');
+      const fileExt = file.type === 'image/jpeg' ? 'jpg' : file.type.split('/')[1];
+      const filePath = `${user.id}/${crypto.randomUUID()}.${fileExt}`;
 
       const { error: uploadError } = await supabase.storage
         .from('avatars')
-        .upload(filePath, file);
+        .upload(filePath, file, { contentType: file.type, upsert: false });
 
       if (uploadError) throw uploadError;
 
@@ -93,7 +102,7 @@ const Profile = () => {
         .getPublicUrl(filePath);
 
       setAvatarUrl(data.publicUrl);
-      toast.success('Avatar uploaded successfully');
+      toast.success('Avatar uploaded. Save changes to apply it to your profile.');
     } catch (error: any) {
       toast.error('Error uploading avatar');
       console.error('Error uploading avatar:', error);
@@ -105,7 +114,7 @@ const Profile = () => {
   const downloadLogo = () => {
     const link = document.createElement('a');
     link.href = liquenoLogo;
-    link.download = 'liqueno-logo.png';
+    link.download = 'liqueno-logo.svg';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -135,18 +144,24 @@ const Profile = () => {
             <form onSubmit={updateProfile} className="space-y-6">
               <div className="flex flex-col items-center gap-4">
                 <Avatar className="h-24 w-24">
-                  <AvatarImage src={avatarUrl} />
+                  <AvatarImage src={avatarUrl || defaultAvatar} alt="Profile picture" />
                   <AvatarFallback>
                     {username?.charAt(0).toUpperCase() || 'U'}
                   </AvatarFallback>
                 </Avatar>
-                <div>
+                <div className="flex flex-wrap items-center justify-center gap-3">
                   <Label htmlFor="avatar" className="cursor-pointer">
                     <div className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors">
                       <Upload className="h-4 w-4" />
                       {uploading ? 'Uploading...' : 'Upload new avatar'}
                     </div>
                   </Label>
+                  {avatarUrl && (
+                    <Button type="button" variant="ghost" size="sm" onClick={() => setAvatarUrl('')}>
+                      <Trash2 className="mr-2 h-4 w-4" />
+                      Use default avatar
+                    </Button>
+                  )}
                   <Input
                     id="avatar"
                     type="file"

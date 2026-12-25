@@ -4,10 +4,10 @@ project_id = "xnbiwocnyslsdrmezpdy"
 verify_jwt = true
 
 [functions.send-otp]
-verify_jwt = false
+verify_jwt = true
 
 [functions.verify-otp]
-verify_jwt = false
+verify_jwt = true
 
 [functions.generate-image]
 verify_jwt = true
