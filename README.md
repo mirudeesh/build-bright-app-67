@@ -2,7 +2,7 @@
 
 ## Project info
 
-https://liqueno.lovable.app
+https://liqueno.cloud.run
 
 ## How can I edit this code?
 
