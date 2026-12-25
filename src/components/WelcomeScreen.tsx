@@ -1,6 +1,6 @@
 import { Clock, TrendingUp, Newspaper, Trophy } from "lucide-react";
 import { Card } from "@/components/ui/card";
-import liquenoLogo from "@/assets/liqueno-logo.png";
+import liquenoLogo from "@/assets/liqueno-logo.svg";
 import ParticleEffect from "@/components/ParticleEffect";
 
 interface WelcomeScreenProps {
