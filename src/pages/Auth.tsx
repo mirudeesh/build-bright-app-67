@@ -954,12 +954,13 @@ const Auth = () => {
         </Tabs>
 
         <footer className="mt-6 text-center space-y-1.5 text-[11.5px] text-muted-foreground">
-          <div className="flex items-center justify-center flex-wrap gap-x-3 gap-y-1">
+          <nav aria-label="Footer links" className="flex items-center justify-center flex-wrap gap-x-3 gap-y-1">
+            <Link to="/overview" className="hover:text-foreground hover:underline">Overview</Link>
             <Link to="/terms" className="hover:text-foreground hover:underline">Terms</Link>
             <Link to="/privacy" className="hover:text-foreground hover:underline">Privacy</Link>
             <Link to="/cookies" className="hover:text-foreground hover:underline">Cookies</Link>
             <Link to="/copyright" className="hover:text-foreground hover:underline">Copyright</Link>
-          </div>
+          </nav>
           <p>© {new Date().getFullYear()} {BRAND_NAME} · Founded by {COPYRIGHT_OWNER}. All rights reserved.</p>
         </footer>
       </div>
