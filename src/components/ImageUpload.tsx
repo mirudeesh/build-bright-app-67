@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Image as ImageIcon } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { validateImageFile } from "@/lib/imageValidation";
 
 interface ImageUploadProps {
   onImageSelect: (imageData: string) => void;
@@ -16,25 +17,17 @@ const ImageUpload = ({ onImageSelect, disabled }: ImageUploadProps) => {
     fileInputRef.current?.click();
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Check file size (max 5MB)
-    if (file.size > 5 * 1024 * 1024) {
+    const validation = await validateImageFile(file);
+    if (!validation.ok) {
       toast({
-        description: "Image must be less than 5MB",
+        description: validation.reason,
         variant: "destructive",
       });
-      return;
-    }
-
-    // Check file type
-    if (!file.type.startsWith("image/")) {
-      toast({
-        description: "Please select an image file",
-        variant: "destructive",
-      });
+      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
@@ -59,8 +52,8 @@ const ImageUpload = ({ onImageSelect, disabled }: ImageUploadProps) => {
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
-        onChange={handleFileChange}
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        onChange={(e) => void handleFileChange(e)}
         className="hidden"
       />
       <Button

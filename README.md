@@ -1,6 +1,8 @@
-# Welcome to my project
+# Liqueno
 
-## Project info
+Fast, helpful AI assistant founded by **Mirudeesh**.
+
+## Live App
 
 https://liqueno.cloud.run
 

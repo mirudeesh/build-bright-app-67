@@ -1,17 +1,44 @@
 import { useNavigate } from "react-router-dom";
+import { doc, getDoc, updateDoc, deleteDoc, serverTimestamp } from "firebase/firestore";
+import { deleteUser } from "firebase/auth";
 import { useAuth } from "@/hooks/useAuth";
+import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Loader2, Trash2 } from "lucide-react";
+import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, KeyRound } from "lucide-react";
+import {
+  DEFAULT_VOICE_LANGUAGE,
+  DEVICE_VOICE_KEY,
+  getStoredVoiceAutoDetect,
+  getStoredVoiceLanguage,
+  getStoredVoicePresetId,
+  getVoiceLanguageOption,
+  setStoredVoiceAutoDetect,
+  setStoredVoiceLanguage,
+  setStoredVoicePresetId,
+  VOICE_LANGUAGES,
+  VOICE_PRESETS,
+} from "@/lib/voiceConfig";
+import { getStoredRecentsRagEnabled, setStoredRecentsRagEnabled } from "@/lib/recentsRag";
+import { HoldToDeleteButton } from "@/components/HoldToDeleteButton";
+import PasswordStrengthIndicator from "@/components/PasswordStrengthIndicator";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -21,86 +48,233 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
-import { supabase } from "@/integrations/supabase/client";
 
 const Settings = () => {
   const navigate = useNavigate();
-  const { user, loading } = useAuth();
+  const { user, loading, hasPassword, resetPassword, signOut } = useAuth();
   const { theme, setTheme } = useTheme();
   const { toast } = useToast();
 
   const [emailNotifications, setEmailNotifications] = useState(true);
   const [chatSounds, setChatSounds] = useState(true);
-  const [language, setLanguage] = useState("en");
+  const [ragEnabled, setRagEnabled] = useState<boolean>(getStoredRecentsRagEnabled);
+  const [language, setLanguage] = useState<string>(() => getStoredVoiceLanguage() || DEFAULT_VOICE_LANGUAGE);
+  const [voicePreset, setVoicePreset] = useState<string>(getStoredVoicePresetId);
+  const [deviceVoiceUri, setDeviceVoiceUri] = useState<string>(() => {
+    try {
+      return localStorage.getItem(DEVICE_VOICE_KEY) || "auto";
+    } catch {
+      return "auto";
+    }
+  });
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [autoDetectVoice, setAutoDetectVoice] = useState<boolean>(getStoredVoiceAutoDetect);
   const [saving, setSaving] = useState(false);
-  const [loadingSettings, setLoadingSettings] = useState(true);
   const [deleting, setDeleting] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
 
-  const handleDeleteAccount = async () => {
-    setDeleting(true);
-    const { error } = await supabase.functions.invoke("delete-account");
-    if (error) {
-      setDeleting(false);
-      toast({ title: "Error", description: "Failed to delete account.", variant: "destructive" });
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const loadVoices = () => {
+      const list = window.speechSynthesis.getVoices();
+      if (list.length > 0) setVoices(list);
+    };
+    loadVoices();
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+    return () => {
+      window.speechSynthesis.onvoiceschanged = null;
+    };
+  }, []);
+
+  const previewVoice = (presetId = voicePreset, langCode = language, overrideUri = deviceVoiceUri) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      toast({ description: "Voice playback is not supported in this browser.", variant: "destructive" });
       return;
     }
-    await supabase.auth.signOut();
-    toast({ title: "Account deleted", description: "Your account has been permanently removed." });
-    navigate("/auth");
+    const preset = VOICE_PRESETS.find((p) => p.id === presetId) || VOICE_PRESETS[0];
+    const langOpt = getVoiceLanguageOption(langCode);
+    const target = langOpt.code.toLowerCase();
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(
+      `Hi! I'm ${preset.name}. I'll use this voice in Liqueno.`
+    );
+
+    let chosen: SpeechSynthesisVoice | undefined;
+    if (overrideUri && overrideUri !== "auto") {
+      chosen = voices.find((v) => v.voiceURI === overrideUri);
+    }
+    if (!chosen) {
+      const langVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(target));
+      for (const hint of preset.nameHints) {
+        const hit = langVoices.find((v) => v.name.toLowerCase().includes(hint));
+        if (hit) {
+          chosen = hit;
+          break;
+        }
+      }
+      if (!chosen) chosen = langVoices[0];
+    }
+    if (!chosen) {
+      for (const hint of preset.nameHints) {
+        const hit = voices.find((v) => v.name.toLowerCase().includes(hint));
+        if (hit) {
+          chosen = hit;
+          break;
+        }
+      }
+    }
+    if (chosen) {
+      utterance.voice = chosen;
+      utterance.lang = chosen.lang || langOpt.bcp47;
+    } else {
+      utterance.lang = langOpt.bcp47;
+    }
+    utterance.rate = preset.rate;
+    utterance.pitch = preset.pitch;
+    window.speechSynthesis.speak(utterance);
   };
 
   useEffect(() => {
     if (!loading && !user) navigate("/auth");
   }, [user, loading, navigate]);
 
-  // Load settings from database
   useEffect(() => {
     if (!user) return;
-    const load = async () => {
-      const { data } = await supabase
-        .from("user_settings")
-        .select("*")
-        .eq("user_id", user.id)
-        .maybeSingle();
-      if (data) {
-        setEmailNotifications(data.email_notifications);
-        setChatSounds(data.chat_sounds);
-        setLanguage(data.language);
-        if (data.theme) setTheme(data.theme);
-      }
-      setLoadingSettings(false);
-    };
-    load();
-  }, [user]);
+    const path = `users_private/${user.uid}`;
+    getDoc(doc(db, "users_private", user.uid))
+      .then((snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          if (typeof data.emailNotifications === "boolean") setEmailNotifications(data.emailNotifications);
+          if (typeof data.chatSounds === "boolean") setChatSounds(data.chatSounds);
+          if (typeof data.language === "string" && data.language.trim()) {
+            setLanguage(data.language);
+            setStoredVoiceLanguage(data.language);
+          }
+          if (typeof data.theme === "string") setTheme(data.theme);
+        }
+      })
+      .catch((err) => {
+        console.error("Failed to load settings:", err);
+        try {
+          handleFirestoreError(err, OperationType.GET, path);
+        } catch {
+          // Non-fatal fallback
+        }
+      });
+  }, [user, setTheme]);
 
   const handleSave = async () => {
     if (!user) return;
     setSaving(true);
-    const settings = {
-      user_id: user.id,
-      theme: theme || "system",
-      email_notifications: emailNotifications,
-      chat_sounds: chatSounds,
-      language,
-    };
-    // Upsert
-    const { data: existing } = await supabase
-      .from("user_settings")
-      .select("id")
-      .eq("user_id", user.id)
-      .maybeSingle();
-    
-    let error;
-    if (existing) {
-      ({ error } = await supabase.from("user_settings").update(settings).eq("user_id", user.id));
-    } else {
-      ({ error } = await supabase.from("user_settings").insert(settings));
-    }
-    setSaving(false);
-    if (error) {
+    const path = `users_private/${user.uid}`;
+    const validTheme = theme === "light" || theme === "dark" || theme === "system" ? theme : "system";
+    setStoredVoiceLanguage(language);
+    setStoredVoicePresetId(voicePreset);
+    setStoredVoiceAutoDetect(autoDetectVoice);
+    try {
+      await updateDoc(doc(db, "users_private", user.uid), {
+        theme: validTheme,
+        emailNotifications,
+        chatSounds,
+        language: language.slice(0, 16),
+        updatedAt: serverTimestamp(),
+      });
+      toast({ title: "Settings saved", description: "Your preferences and voice settings have been updated." });
+    } catch (err) {
       toast({ title: "Error", description: "Failed to save settings.", variant: "destructive" });
-    } else {
-      toast({ title: "Settings saved", description: "Your preferences have been updated." });
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      } catch {
+        // Surfaced via toast
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openResetDialog = () => {
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setResetError(null);
+    setResetOpen(true);
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetError(null);
+
+    if (hasPassword && !currentPassword) {
+      setResetError("Please enter your current password.");
+      return;
+    }
+    if (newPassword.length < 6) {
+      setResetError("New password must be at least 6 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setResetError("New passwords don't match.");
+      return;
+    }
+
+    setResetting(true);
+    const { error } = await resetPassword(newPassword, hasPassword ? currentPassword : undefined);
+    setResetting(false);
+
+    if (error) {
+      if (error.code === "auth/invalid-credential" || error.code === "auth/wrong-password") {
+        setResetError("Current password is incorrect.");
+      } else if (error.code === "auth/requires-recent-login") {
+        setResetError("For security, please sign out and sign back in, then try resetting your password again.");
+      } else if (error.code === "auth/operation-not-allowed") {
+        setResetError("Email/Password is currently disabled in Firebase Console. Enable Email/Password in Firebase Authentication first.");
+      } else {
+        setResetError(error.message || "Failed to reset password.");
+      }
+      return;
+    }
+
+    setResetOpen(false);
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    toast({
+      title: hasPassword ? "Password updated" : "Password created",
+      description: "Your new password is ready to use.",
+    });
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!user) return;
+    setDeleting(true);
+    try {
+      await deleteDoc(doc(db, "users_private", user.uid)).catch(() => {});
+      await deleteDoc(doc(db, "users", user.uid)).catch(() => {});
+      await deleteUser(user);
+      toast({ title: "Account deleted", description: "Your account has been permanently removed." });
+      navigate("/auth");
+    } catch (err: unknown) {
+      const e = err as { code?: string; message?: string };
+      if (e.code === "auth/requires-recent-login") {
+        toast({
+          title: "Please sign in again",
+          description: "For security, sign out and sign back in before deleting your account.",
+          variant: "destructive",
+        });
+        await signOut();
+        navigate("/auth");
+      } else {
+        toast({ title: "Error", description: e.message || "Failed to delete account.", variant: "destructive" });
+      }
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -118,7 +292,6 @@ const Settings = () => {
       </header>
 
       <div className="container mx-auto px-4 py-6 max-w-2xl space-y-6">
-        {/* Theme */}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -152,7 +325,6 @@ const Settings = () => {
           </CardContent>
         </Card>
 
-        {/* Notifications */}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -180,35 +352,156 @@ const Settings = () => {
           </CardContent>
         </Card>
 
-        {/* Account Preferences */}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <Globe className="h-5 w-5" />
-              Preferences
+              <Volume2 className="h-5 w-5" />
+              Voice &amp; Language
             </CardTitle>
-            <CardDescription>General account preferences</CardDescription>
+            <CardDescription>
+              Default voice is English. Switch languages anytime or let Liqueno auto-detect and speak back in the same language you use.
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-2">
-              <Label>Language</Label>
-              <Select value={language} onValueChange={setLanguage}>
+              <Label className="flex items-center gap-1.5">
+                <Globe className="h-4 w-4 text-muted-foreground" />
+                Default voice language
+              </Label>
+              <Select
+                value={language}
+                onValueChange={(val) => {
+                  setLanguage(val);
+                  setStoredVoiceLanguage(val);
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="max-h-60">
+                  {VOICE_LANGUAGES.map((lang) => (
+                    <SelectItem key={lang.code} value={lang.code}>
+                      {lang.label} {lang.code !== "en" ? `(${lang.nativeLabel})` : "(Default)"}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label>Selected voice (used in chat)</Label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs gap-1"
+                  onClick={() => previewVoice(voicePreset, language, deviceVoiceUri)}
+                >
+                  <Play className="h-3 w-3" />
+                  Test voice
+                </Button>
+              </div>
+              <Select
+                value={voicePreset}
+                onValueChange={(val) => {
+                  setVoicePreset(val);
+                  setStoredVoicePresetId(val);
+                  setDeviceVoiceUri("auto");
+                  try {
+                    localStorage.setItem(DEVICE_VOICE_KEY, "auto");
+                  } catch {
+                    // Ignore storage errors
+                  }
+                  previewVoice(val, language, "auto");
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="en">English</SelectItem>
-                  <SelectItem value="es">Español</SelectItem>
-                  <SelectItem value="fr">Français</SelectItem>
-                  <SelectItem value="de">Deutsch</SelectItem>
-                  <SelectItem value="hi">हिन्दी</SelectItem>
+                  {VOICE_PRESETS.map((preset) => (
+                    <SelectItem key={preset.id} value={preset.id}>
+                      {preset.name} — {preset.description}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
+              <p className="text-xs text-muted-foreground">
+                Only this selected voice will be used in chat. You can change it here anytime.
+              </p>
+            </div>
+
+            {voices.length > 0 && (
+              <div className="space-y-2">
+                <Label className="text-xs text-muted-foreground">
+                  Device voice override (optional)
+                </Label>
+                <Select
+                  value={deviceVoiceUri}
+                  onValueChange={(val) => {
+                    setDeviceVoiceUri(val);
+                    try {
+                      localStorage.setItem(DEVICE_VOICE_KEY, val);
+                    } catch {
+                      // Ignore storage errors
+                    }
+                    previewVoice(voicePreset, language, val);
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Auto-match selected voice" />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-60">
+                    <SelectItem value="auto">Auto-match selected preset</SelectItem>
+                    {voices.map((v) => (
+                      <SelectItem key={v.voiceURI} value={v.voiceURI}>
+                        {v.name} ({v.lang})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            <Separator />
+
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label>Auto-detect spoken language</Label>
+                <p className="text-sm text-muted-foreground">
+                  Automatically detect the language you speak and reply/speak back in the same language.
+                </p>
+              </div>
+              <Switch
+                checked={autoDetectVoice}
+                onCheckedChange={(checked) => {
+                  setAutoDetectVoice(checked);
+                  setStoredVoiceAutoDetect(checked);
+                }}
+              />
+            </div>
+
+            <Separator />
+
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label>Recents Memory (RAG)</Label>
+                <p className="text-sm text-muted-foreground">
+                  Automatically pull relevant snippets from your saved Recents chats into new replies (skipped in Incognito).
+                </p>
+              </div>
+              <Switch
+                checked={ragEnabled}
+                onCheckedChange={(checked) => {
+                  setRagEnabled(checked);
+                  setStoredRecentsRagEnabled(checked);
+                }}
+              />
             </div>
           </CardContent>
         </Card>
 
-        {/* Account Security */}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -225,9 +518,86 @@ const Settings = () => {
               </div>
             </div>
             <Separator />
-            <Button variant="outline" onClick={() => navigate("/reset-password")} className="w-full">
-              Change Password
+            <Button variant="outline" onClick={openResetDialog} className="w-full gap-2">
+              <KeyRound className="h-4 w-4" />
+              Reset Password
             </Button>
+
+            <Dialog open={resetOpen} onOpenChange={(open) => !resetting && setResetOpen(open)}>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2">
+                    <KeyRound className="h-4 w-4" />
+                    Reset Password
+                  </DialogTitle>
+                  <DialogDescription>
+                    {hasPassword
+                      ? "Enter your current password and choose a new password for your Liqueno account."
+                      : "Set a password so you can sign in to Liqueno with your email and password too."}
+                  </DialogDescription>
+                </DialogHeader>
+                <form onSubmit={handleResetPassword} className="space-y-3.5">
+                  {resetError && (
+                    <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-foreground">
+                      {resetError}
+                    </div>
+                  )}
+                  {hasPassword && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="settings-current-password">Current Password</Label>
+                      <Input
+                        id="settings-current-password"
+                        type="password"
+                        placeholder="••••••••"
+                        value={currentPassword}
+                        onChange={(e) => setCurrentPassword(e.target.value)}
+                        disabled={resetting}
+                      />
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <Label htmlFor="settings-new-password">New Password</Label>
+                    <Input
+                      id="settings-new-password"
+                      type="password"
+                      placeholder="At least 6 characters"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      disabled={resetting}
+                    />
+                    <PasswordStrengthIndicator password={newPassword} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="settings-confirm-password">Confirm New Password</Label>
+                    <Input
+                      id="settings-confirm-password"
+                      type="password"
+                      placeholder="Repeat new password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      disabled={resetting}
+                    />
+                  </div>
+                  <DialogFooter className="pt-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => setResetOpen(false)}
+                      disabled={resetting}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      progress={resetting}
+                      progressLabel="Updating..."
+                    >
+                      Reset Password
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button variant="destructive" className="w-full gap-2">
@@ -239,27 +609,35 @@ const Settings = () => {
                 <AlertDialogHeader>
                   <AlertDialogTitle>Are you absolutely sure?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    This action cannot be undone. This will permanently delete your account
-                    and remove all your data from our servers.
+                    This action cannot be undone. Hold the button below to permanently delete your account
+                    and remove your profile data from Firestore.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
-                <AlertDialogFooter>
+                <AlertDialogFooter className="sm:items-center">
                   <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
-                  <AlertDialogAction
-                    onClick={handleDeleteAccount}
-                    disabled={deleting}
-                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                  >
-                    {deleting ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Deleting...</> : "Delete Account"}
-                  </AlertDialogAction>
+                  <div className="w-full sm:w-52">
+                    <HoldToDeleteButton
+                      variant="full"
+                      durationMs={1200}
+                      disabled={deleting}
+                      label={deleting ? "Deleting..." : "Hold to delete account"}
+                      holdingLabel="Keep holding..."
+                      onConfirm={handleDeleteAccount}
+                    />
+                  </div>
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
           </CardContent>
         </Card>
 
-        <Button onClick={handleSave} className="w-full" disabled={saving}>
-          {saving ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Saving...</> : "Save Preferences"}
+        <Button
+          onClick={handleSave}
+          className="w-full"
+          progress={saving}
+          progressLabel="Saving..."
+        >
+          Save Preferences
         </Button>
       </div>
     </div>

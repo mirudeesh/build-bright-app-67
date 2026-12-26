@@ -87,8 +87,10 @@ serve(async (req) => {
       );
     }
 
-    // Generate 6-digit OTP
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically secure 6-digit OTP
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    const code = (100000 + (buf[0] % 900000)).toString();
     const expiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000);
 
     // Invalidate any prior OTPs for this user
@@ -116,28 +118,60 @@ serve(async (req) => {
       throw new Error("Failed to create OTP");
     }
 
+    const fromAddress =
+      Deno.env.get("RESEND_FROM_EMAIL") || "Liqueno <onboarding@resend.dev>";
     const resend = new Resend(resendApiKey);
-    const emailResponse = await resend.emails.send({
-      from: "Liqueno <onboarding@resend.dev>",
+    const plainText = [
+      "Hello,",
+      "",
+      `Your Liqueno sign-in verification code is: ${code}`,
+      "",
+      `This code expires in ${OTP_TTL_MINUTES} minutes. You have 5 attempts to enter it.`,
+      "If you did not request this code, you can safely ignore this email.",
+      "",
+      "— Liqueno",
+    ].join("\n");
+
+    const { data: emailData, error: emailError } = await resend.emails.send({
+      from: fromAddress,
       to: [user.email!],
-      subject: "Your Liqueno Verification Code",
+      subject: `${code} is your Liqueno verification code`,
+      text: plainText,
       html: `
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
-          <h1 style="color: #333; text-align: center;">Verification Code</h1>
-          <p style="color: #666; font-size: 16px;">Hello,</p>
-          <p style="color: #666; font-size: 16px;">Your verification code for Liqueno is:</p>
-          <div style="background: linear-gradient(135deg, #000 0%, #333 100%); border-radius: 12px; padding: 30px; text-align: center; margin: 20px 0;">
-            <span style="font-size: 36px; font-weight: bold; color: #fff; letter-spacing: 8px;">${code}</span>
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; color: #18181b; line-height: 1.5;">
+          <p style="font-size: 15px; margin: 0 0 12px;">Hello,</p>
+          <p style="font-size: 15px; margin: 0 0 20px;">Use the verification code below to finish signing in to your Liqueno account:</p>
+          <div style="border: 1px solid #e4e4e7; background: #f4f4f5; border-radius: 8px; padding: 20px; text-align: center; margin: 0 0 20px;">
+            <span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #09090b;">${code}</span>
           </div>
-          <p style="color: #666; font-size: 14px;">This code will expire in ${OTP_TTL_MINUTES} minutes. You have 5 attempts to enter it correctly.</p>
-          <p style="color: #666; font-size: 14px;">If you didn't request this code, please ignore this email.</p>
-          <hr style="border: none; border-top: 1px solid #eee; margin: 20px 0;">
-          <p style="color: #999; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Liqueno. All rights reserved.</p>
+          <p style="font-size: 13px; color: #52525b; margin: 0 0 8px;">This code expires in ${OTP_TTL_MINUTES} minutes. You have 5 attempts to enter it correctly.</p>
+          <p style="font-size: 13px; color: #52525b; margin: 0 0 20px;">If you did not request this sign-in, you can safely ignore this email.</p>
+          <hr style="border: none; border-top: 1px solid #e4e4e7; margin: 20px 0;">
+          <p style="font-size: 12px; color: #71717a; margin: 0;">Liqueno &copy; ${new Date().getFullYear()}</p>
         </div>
       `,
     });
 
-    console.log("OTP email sent:", emailResponse);
+    // Resend SDK returns { data, error } instead of throwing on API rejections
+    if (emailError) {
+      console.error("Resend rejected OTP email:", emailError);
+      await audit(
+        user.id,
+        user.email ?? null,
+        "send_provider_error",
+        emailError.message ?? "Resend API error",
+      );
+      return jsonResponse(
+        {
+          error:
+            emailError.message ||
+            "Email provider rejected the verification email. Please verify your sending domain in Resend.",
+        },
+        502,
+      );
+    }
+
+    console.log("OTP email sent:", emailData);
     await audit(user.id, user.email ?? null, "send_success");
 
     return jsonResponse({ success: true, message: "OTP sent to your email" }, 200);

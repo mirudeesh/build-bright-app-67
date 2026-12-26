@@ -1,0 +1,7 @@
+name = "liqueno-chat-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Public Firebase Web App API key (verifies caller ID tokens via accounts:lookup)
+FIREBASE_API_KEY = "AIzaSyDbiNYhZPshSf43nk6I9-uD4PETuJPD518"

@@ -2,38 +2,103 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { Bot, User, Copy, Check } from "lucide-react";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import liquenoLogo from "@/assets/liqueno-logo.png";
+import { buildHighlightRegex } from "@/lib/conversationInsights";
 
 interface ChatMessageProps {
   role: "user" | "assistant";
   content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
   userAvatarUrl?: string | null;
   userName?: string | null;
+  highlightKeywords?: string[];
+  focusedKeyword?: string | null;
+  highlightsEnabled?: boolean;
 }
 
-const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProps) => {
+function highlightInlineText(
+  node: React.ReactNode,
+  regex: RegExp | null,
+  focusedLower: string | null,
+  keyPrefix: string
+): React.ReactNode {
+  if (!regex || node === null || node === undefined || typeof node === "boolean") {
+    return node;
+  }
+
+  if (typeof node === "string") {
+    const parts = node.split(regex);
+    if (parts.length <= 1) return node;
+    return parts.map((part, idx) => {
+      if (idx % 2 === 1) {
+        const isFocused = focusedLower !== null && part.toLowerCase() === focusedLower;
+        return (
+          <mark
+            key={`${keyPrefix}-${idx}`}
+            className={`rounded px-1 py-0.25 transition-colors ${
+              isFocused
+                ? "bg-amber-400 text-black font-semibold ring-1 ring-amber-600/50"
+                : "bg-amber-500/20 text-amber-950 dark:bg-amber-400/20 dark:text-amber-200 font-semibold"
+            }`}
+          >
+            {part}
+          </mark>
+        );
+      }
+      return part;
+    });
+  }
+
+  if (Array.isArray(node)) {
+    return node.map((child, idx) => (
+      <React.Fragment key={`${keyPrefix}-a-${idx}`}>
+        {highlightInlineText(child, regex, focusedLower, `${keyPrefix}-${idx}`)}
+      </React.Fragment>
+    ));
+  }
+
+  return node;
+}
+
+const ChatMessage = ({
+  role,
+  content,
+  userAvatarUrl,
+  userName,
+  highlightKeywords = [],
+  focusedKeyword = null,
+  highlightsEnabled = true,
+}: ChatMessageProps) => {
   const isUser = role === "user";
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
+  const highlightRegex = useMemo(() => {
+    if (!highlightsEnabled) return null;
+    if (focusedKeyword) return buildHighlightRegex([focusedKeyword]);
+    return buildHighlightRegex(highlightKeywords);
+  }, [highlightsEnabled, focusedKeyword, highlightKeywords]);
+
+  const focusedLower = focusedKeyword ? focusedKeyword.toLowerCase() : null;
+
   const handleCopy = async () => {
     try {
-      const textContent = typeof content === "string" 
-        ? content 
-        : content.find(c => c.type === "text")?.text || "";
+      const textContent =
+        typeof content === "string"
+          ? content
+          : content.find((c) => c.type === "text")?.text || "";
       await navigator.clipboard.writeText(textContent);
       setCopied(true);
       toast({
         description: "Message copied to clipboard",
       });
       setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
+    } catch {
       toast({
         description: "Failed to copy message",
         variant: "destructive",
@@ -47,7 +112,7 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
       setCopiedCode(code);
       toast({ description: "Code copied to clipboard" });
       setTimeout(() => setCopiedCode(null), 2000);
-    } catch (err) {
+    } catch {
       toast({ description: "Failed to copy code", variant: "destructive" });
     }
   };
@@ -62,18 +127,15 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
             const match = /language-(\w+)/.exec(className || "");
             const codeString = String(children).replace(/\n$/, "");
             const isInline = !match && !codeString.includes("\n");
-            
+
             if (isInline) {
               return (
-                <code 
-                  className="bg-muted px-1.5 py-0.5 rounded text-sm font-mono" 
-                  {...rest}
-                >
+                <code className="bg-muted px-1.5 py-0.5 rounded text-sm font-mono" {...rest}>
                   {children}
                 </code>
               );
             }
-            
+
             return (
               <div className="relative group/code my-2">
                 <div className="absolute right-2 top-2 z-10">
@@ -111,23 +173,72 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
               </div>
             );
           },
+          h1({ children }) {
+            return (
+              <h1 className={`text-base font-bold mt-3 mb-1.5 text-foreground ${highlightsEnabled ? "pl-2.5 border-l-2 border-amber-500" : ""}`}>
+                {highlightInlineText(children, highlightRegex, focusedLower, "h1")}
+              </h1>
+            );
+          },
+          h2({ children }) {
+            return (
+              <h2 className={`text-[15px] font-bold mt-2.5 mb-1 text-foreground ${highlightsEnabled ? "pl-2.5 border-l-2 border-amber-500/80" : ""}`}>
+                {highlightInlineText(children, highlightRegex, focusedLower, "h2")}
+              </h2>
+            );
+          },
+          h3({ children }) {
+            return (
+              <h3 className={`text-sm font-bold mt-2 mb-1 ${highlightsEnabled ? "text-amber-900 dark:text-amber-200" : "text-foreground"}`}>
+                {highlightInlineText(children, highlightRegex, focusedLower, "h3")}
+              </h3>
+            );
+          },
           p({ children }) {
-            return <p className="my-1 font-semibold">{children}</p>;
+            return (
+              <p className="my-1.5 font-normal">
+                {highlightInlineText(children, highlightRegex, focusedLower, "p")}
+              </p>
+            );
           },
           ul({ children }) {
-            return <ul className="list-disc list-inside my-1 font-semibold">{children}</ul>;
+            return (
+              <ul
+                className={`space-y-1 my-2 ${
+                  highlightsEnabled
+                    ? "pl-3 border-l-2 border-amber-500/45 bg-amber-500/[0.04] dark:bg-amber-400/[0.04] rounded-r-lg py-1.5 pr-2"
+                    : "list-disc list-inside"
+                }`}
+              >
+                {children}
+              </ul>
+            );
           },
           ol({ children }) {
-            return <ol className="list-decimal list-inside my-1 font-semibold">{children}</ol>;
+            return (
+              <ol
+                className={`space-y-1 my-2 list-decimal list-inside ${
+                  highlightsEnabled
+                    ? "pl-3 border-l-2 border-amber-500/45 bg-amber-500/[0.04] dark:bg-amber-400/[0.04] rounded-r-lg py-1.5 pr-2"
+                    : ""
+                }`}
+              >
+                {children}
+              </ol>
+            );
           },
           li({ children }) {
-            return <li className="my-0.5">{children}</li>;
+            return (
+              <li className="my-0.5">
+                {highlightInlineText(children, highlightRegex, focusedLower, "li")}
+              </li>
+            );
           },
           a({ href, children }) {
             return (
-              <a 
-                href={href} 
-                target="_blank" 
+              <a
+                href={href}
+                target="_blank"
                 rel="noopener noreferrer"
                 className="text-primary hover:underline"
               >
@@ -136,12 +247,22 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
             );
           },
           strong({ children }) {
-            return <strong className="font-bold">{children}</strong>;
+            return (
+              <strong
+                className={`font-bold ${
+                  highlightsEnabled
+                    ? "bg-amber-500/15 text-amber-950 dark:bg-amber-400/15 dark:text-amber-200 px-1 rounded"
+                    : ""
+                }`}
+              >
+                {children}
+              </strong>
+            );
           },
           blockquote({ children }) {
             return (
               <blockquote className="border-l-2 border-primary pl-3 my-2 italic">
-                {children}
+                {highlightInlineText(children, highlightRegex, focusedLower, "bq")}
               </blockquote>
             );
           },
@@ -155,26 +276,38 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
   const renderContent = () => {
     if (typeof content === "string") {
       if (isUser) {
-        return <p className="text-sm leading-relaxed whitespace-pre-wrap">{content}</p>;
+        return (
+          <p className="text-sm leading-relaxed whitespace-pre-wrap">
+            {highlightInlineText(content, highlightRegex, focusedLower, "u")}
+          </p>
+        );
       }
       return <div className="text-sm leading-relaxed">{renderMarkdown(content)}</div>;
     }
-    
+
     return (
       <div className="space-y-2">
         {content.map((item, idx) => {
           if (item.type === "text" && item.text) {
             if (isUser) {
-              return <p key={idx} className="text-sm leading-relaxed whitespace-pre-wrap">{item.text}</p>;
+              return (
+                <p key={idx} className="text-sm leading-relaxed whitespace-pre-wrap">
+                  {highlightInlineText(item.text, highlightRegex, focusedLower, `ut-${idx}`)}
+                </p>
+              );
             }
-            return <div key={idx} className="text-sm leading-relaxed">{renderMarkdown(item.text)}</div>;
+            return (
+              <div key={idx} className="text-sm leading-relaxed">
+                {renderMarkdown(item.text)}
+              </div>
+            );
           }
           if (item.type === "image_url" && item.image_url?.url) {
             return (
-              <img 
-                key={idx} 
-                src={item.image_url.url} 
-                alt="Uploaded" 
+              <img
+                key={idx}
+                src={item.image_url.url}
+                alt="Uploaded"
                 className="max-w-xs rounded-lg border border-border"
               />
             );
@@ -184,19 +317,24 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
       </div>
     );
   };
-  
+
   return (
-    <div className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"} animate-in fade-in slide-in-from-bottom-2 duration-300`}>
+    <div
+      className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"} animate-in fade-in slide-in-from-bottom-2 duration-300`}
+    >
       {!isUser && (
-        <Avatar className="h-8 w-8 border-2 border-primary/20">
-          <AvatarImage src={liquenoLogo} alt="Liqueno" />
+        <Avatar
+          className="h-8 w-8 border-2 border-primary/20 shrink-0 select-none"
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <AvatarImage src={liquenoLogo} alt="Liqueno" draggable={false} />
           <AvatarFallback className="bg-primary text-primary-foreground">
             <Bot className="h-4 w-4" />
           </AvatarFallback>
         </Avatar>
       )}
-      
-      <div className="relative group max-w-[80%]">
+
+      <div className="relative group max-w-[85%] md:max-w-[80%]">
         <div
           className={`rounded-2xl px-4 py-2.5 ${
             isUser
@@ -206,7 +344,7 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
         >
           {renderContent()}
         </div>
-        
+
         {!isUser && (
           <Button
             variant="ghost"
@@ -222,11 +360,11 @@ const ChatMessage = ({ role, content, userAvatarUrl, userName }: ChatMessageProp
           </Button>
         )}
       </div>
-      
+
       {isUser && (
-        <Avatar className="h-8 w-8 border-2 border-primary/20">
+        <Avatar className="h-8 w-8 border-2 border-primary/20 shrink-0">
           {userAvatarUrl && <AvatarImage src={userAvatarUrl} alt="You" />}
-          <AvatarFallback className="bg-primary text-primary-foreground">
+          <AvatarFallback className="bg-teal-600 text-white">
             {userName ? userName.charAt(0).toUpperCase() : <User className="h-4 w-4" />}
           </AvatarFallback>
         </Avatar>

@@ -1,42 +1,47 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { confirmPasswordReset, verifyPasswordResetCode } from "firebase/auth";
+import { auth } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
-import { supabase } from "@/integrations/supabase/client";
 import liquenoLogo from "@/assets/liqueno-logo.png";
 import { Lock } from "lucide-react";
 import PasswordStrengthIndicator from "@/components/PasswordStrengthIndicator";
 
 const ResetPassword = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { toast } = useToast();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [isRecovery, setIsRecovery] = useState(false);
+  const [checking, setChecking] = useState(true);
+  const [validEmail, setValidEmail] = useState<string | null>(null);
+  const oobCode = searchParams.get("oobCode");
 
   useEffect(() => {
-    // Listen for PASSWORD_RECOVERY event
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "PASSWORD_RECOVERY") {
-        setIsRecovery(true);
-      }
-    });
-
-    // Also check hash for recovery type
-    const hash = window.location.hash;
-    if (hash.includes("type=recovery")) {
-      setIsRecovery(true);
+    if (!oobCode) {
+      setChecking(false);
+      return;
     }
-
-    return () => subscription.unsubscribe();
-  }, []);
+    verifyPasswordResetCode(auth, oobCode)
+      .then((email) => {
+        setValidEmail(email);
+      })
+      .catch(() => {
+        setValidEmail(null);
+      })
+      .finally(() => {
+        setChecking(false);
+      });
+  }, [oobCode]);
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!oobCode) return;
 
     if (password.length < 6) {
       toast({ title: "Error", description: "Password must be at least 6 characters.", variant: "destructive" });
@@ -49,18 +54,19 @@ const ResetPassword = () => {
     }
 
     setIsLoading(true);
-    const { error } = await supabase.auth.updateUser({ password });
-    setIsLoading(false);
-
-    if (error) {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
-    } else {
-      toast({ title: "Success", description: "Password updated successfully!" });
-      navigate("/");
+    try {
+      await confirmPasswordReset(auth, oobCode, password);
+      toast({ title: "Password updated!", description: "Sign in with your new password." });
+      navigate("/auth");
+    } catch (err: unknown) {
+      const e = err as { message?: string };
+      toast({ title: "Error", description: e.message || "Failed to update password.", variant: "destructive" });
+    } finally {
+      setIsLoading(false);
     }
   };
 
-  if (!isRecovery) {
+  if (checking) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background p-4">
         <div className="w-full max-w-md text-center">
@@ -70,7 +76,25 @@ const ResetPassword = () => {
           </div>
           <Card>
             <CardContent className="pt-6">
-              <p className="text-muted-foreground mb-4">Loading recovery session...</p>
+              <p className="text-muted-foreground mb-4">Verifying reset link...</p>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    );
+  }
+
+  if (!validEmail) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+        <div className="w-full max-w-md text-center">
+          <div className="flex items-center justify-center gap-3 mb-8">
+            <img src={liquenoLogo} alt="Liqueno logo" className="h-12 w-12 rounded-full" />
+            <h1 className="text-3xl font-bold text-foreground">Liqueno</h1>
+          </div>
+          <Card>
+            <CardContent className="pt-6 space-y-4">
+              <p className="text-muted-foreground">This password reset link is invalid or expired.</p>
               <Button variant="outline" onClick={() => navigate("/auth")}>Back to Login</Button>
             </CardContent>
           </Card>
@@ -93,7 +117,7 @@ const ResetPassword = () => {
               <Lock className="h-8 w-8 text-primary" />
             </div>
             <CardTitle>Set New Password</CardTitle>
-            <CardDescription>Enter your new password below</CardDescription>
+            <CardDescription>Choose a new password for {validEmail}</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleResetPassword} className="space-y-4">

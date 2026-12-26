@@ -1,76 +1,199 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { doc, getDoc, serverTimestamp, updateDoc } from "firebase/firestore";
 import ChatMessage from "@/components/ChatMessage";
-import ChatInput from "@/components/ChatInput";
+import ChatInput, { ComposerMode } from "@/components/ChatInput";
 import WelcomeScreen from "@/components/WelcomeScreen";
-import ThemeToggle from "@/components/ThemeToggle";
+import VoiceAssistantModal from "@/components/VoiceAssistantModal";
+import LiquenoSidebar from "@/components/LiquenoSidebar";
+import TermsGate from "@/components/TermsGate";
 import { useChat } from "@/hooks/useChat";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
-import { Trash2, LogOut, User, Bot, Settings, ShieldCheck } from "lucide-react";
-import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
+import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
+import { setStoredVoiceLanguage } from "@/lib/voiceConfig";
+import {
+  CURRENT_TERMS_VERSION,
+  getLocalTermsAccepted,
+  setLocalTermsAccepted,
+} from "@/lib/legal";
+import { Trash2, PanelLeft, Ghost } from "lucide-react";
 import liquenoLogo from "@/assets/liqueno-logo.png";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { useToast } from "@/hooks/use-toast";
+
+const INCOGNITO_STORAGE_PREFIX = "liqueno_incognito_mode_";
 
 const Index = () => {
   const navigate = useNavigate();
-  const { user, signOut, loading, otpVerified, needsOtpVerification } = useAuth();
-  const { messages, sendMessage, isLoading, clearMessages } = useChat();
+  const { toast } = useToast();
+  const { user, signOut, loading, isAdmin, needsPasswordSetup } = useAuth();
+  const [isIncognito, setIsIncognito] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(`${INCOGNITO_STORAGE_PREFIX}default`) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const {
+    conversations,
+    activeConversationId,
+    activeInsights,
+    messages,
+    sendMessage,
+    isLoading,
+    startNewChat,
+    selectConversation,
+    renameConversation,
+    deleteConversation,
+    clearMessages,
+  } = useChat(user?.uid, isIncognito);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const [profile, setProfile] = useState<{ username: string | null; avatar_url: string | null } | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [profile, setProfile] = useState<{
+    username?: string;
+    displayName?: string;
+    photoURL?: string;
+    onboarded?: boolean;
+  } | null>(null);
+  const [termsStatus, setTermsStatus] = useState<"checking" | "accepted" | "required">("checking");
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [composerMode, setComposerMode] = useState<ComposerMode>("default");
+
+  // Desktop opens sidebar by default; mobile starts collapsed as a slide-over drawer
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true
+  );
+
+  // Sync per-user persisted incognito toggle when user signs in / refreshes
+  useEffect(() => {
+    if (!user) return;
+    try {
+      const saved = localStorage.getItem(`${INCOGNITO_STORAGE_PREFIX}${user.uid}`);
+      if (saved === "true" || saved === "false") {
+        setIsIncognito(saved === "true");
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [user]);
+
+  const setIncognitoMode = (next: boolean) => {
+    setIsIncognito(next);
+    try {
+      localStorage.setItem(`${INCOGNITO_STORAGE_PREFIX}default`, next ? "true" : "false");
+      if (user) {
+        localStorage.setItem(`${INCOGNITO_STORAGE_PREFIX}${user.uid}`, next ? "true" : "false");
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleToggleIncognito = () => {
+    const next = !isIncognito;
+    setIncognitoMode(next);
+    startNewChat();
+    setComposerMode("default");
+    toast({
+      description: next
+        ? "Incognito chat is ON — chats won't be saved to history."
+        : "Incognito chat turned OFF — chats will be saved normally.",
+    });
+  };
 
   useEffect(() => {
     if (!user) {
       setProfile(null);
-      setIsAdmin(false);
+      setTermsStatus("checking");
       return;
     }
-    supabase
-      .from("profiles")
-      .select("username, avatar_url")
-      .eq("id", user.id)
-      .maybeSingle()
-      .then(({ data }) => setProfile(data ?? null));
-    supabase
-      .rpc("has_role", { _user_id: user.id, _role: "admin" })
-      .then(({ data }) => setIsAdmin(Boolean(data)));
-  }, [user]);
+
+    // Check fast local cache first; remote Firestore check below is authoritative
+    if (getLocalTermsAccepted(user.uid)) {
+      setTermsStatus("accepted");
+    } else {
+      setTermsStatus("checking");
+    }
+
+    const path = `users/${user.uid}`;
+    getDoc(doc(db, "users", user.uid))
+      .then((snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as {
+            username?: string;
+            displayName?: string;
+            photoURL?: string;
+            onboarded?: boolean;
+          };
+          setProfile(data);
+          if (data.onboarded === false) {
+            navigate("/onboarding");
+          }
+        }
+      })
+      .catch((err) => {
+        console.error("Failed to load profile:", err);
+        try {
+          handleFirestoreError(err, OperationType.GET, path);
+        } catch {
+          // Non-fatal on header avatar load
+        }
+      });
+
+    getDoc(doc(db, "users_private", user.uid))
+      .then((snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as {
+            language?: string;
+            termsAccepted?: boolean;
+            termsVersion?: string;
+          };
+          if (typeof data.language === "string" && data.language.trim()) {
+            setStoredVoiceLanguage(data.language);
+          }
+          const acceptedRemote =
+            data.termsAccepted === true && data.termsVersion === CURRENT_TERMS_VERSION;
+          if (acceptedRemote) {
+            setLocalTermsAccepted(user.uid, true);
+            setTermsStatus("accepted");
+          } else {
+            setLocalTermsAccepted(user.uid, false);
+            setTermsStatus("required");
+          }
+        } else {
+          setTermsStatus(getLocalTermsAccepted(user.uid) ? "accepted" : "required");
+        }
+      })
+      .catch(() => {
+        setTermsStatus(getLocalTermsAccepted(user.uid) ? "accepted" : "required");
+      });
+  }, [user, navigate]);
+
+  const handleAcceptTerms = async () => {
+    if (!user) return;
+    try {
+      await updateDoc(doc(db, "users_private", user.uid), {
+        termsAccepted: true,
+        termsAcceptedAt: serverTimestamp(),
+        termsVersion: CURRENT_TERMS_VERSION,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.warn("Could not save terms acceptance remotely:", err);
+    }
+    setLocalTermsAccepted(user.uid, true);
+    setTermsStatus("accepted");
+    toast({
+      description: "Thanks for accepting Liqueno's Terms & Policies.",
+    });
+  };
 
   useEffect(() => {
     if (loading) return;
-    if (!user) {
+    if (!user || needsPasswordSetup || !user.emailVerified) {
       navigate("/auth");
-      return;
     }
-    if (needsOtpVerification && !otpVerified) {
-      navigate("/auth");
-      return;
-    }
-
-    // Send new social sign-in users through the onboarding flow to pick a username
-    const provider = user.app_metadata?.provider;
-    if (provider && provider !== "email") {
-      supabase
-        .from("profiles")
-        .select("onboarded")
-        .eq("id", user.id)
-        .maybeSingle()
-        .then(({ data }) => {
-          if (data && !data.onboarded) {
-            navigate("/onboarding");
-          }
-        });
-    }
-  }, [user, loading, navigate, otpVerified, needsOtpVerification]);
+  }, [user, loading, navigate, needsPasswordSetup]);
 
   const handleSignOut = async () => {
     await signOut();
@@ -81,136 +204,235 @@ const Index = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  if (loading) {
+  if (loading || !user || needsPasswordSetup || !user.emailVerified) {
+    return <div className="h-[100dvh] bg-background" />;
+  }
+
+  if (termsStatus === "checking") {
+    return <div className="h-[100dvh] bg-background" />;
+  }
+
+  if (termsStatus !== "accepted") {
     return (
-      <div className="flex items-center justify-center h-screen bg-background">
-        <div className="text-center">
-          <Bot className="h-12 w-12 text-primary animate-pulse mx-auto mb-4" />
-          <p className="text-muted-foreground">Loading...</p>
-        </div>
-      </div>
+      <TermsGate
+        userEmail={user.email}
+        onAccept={handleAcceptTerms}
+        onDecline={handleSignOut}
+      />
     );
   }
 
-  if (!user || (needsOtpVerification && !otpVerified)) {
-    return null;
-  }
+  const displayName =
+    profile?.username ||
+    profile?.displayName ||
+    user.displayName ||
+    user.email?.split("@")[0] ||
+    "User";
+  const avatarSrc = profile?.photoURL || user.photoURL || undefined;
+
+  const handleCreateWithMode = (mode: ComposerMode) => {
+    startNewChat();
+    setComposerMode(mode);
+  };
+
+  const handleSendStarter = (prompt: string) => {
+    startNewChat();
+    setComposerMode("default");
+    // Allow state reset briefly before sending starter
+    setTimeout(() => {
+      void sendMessage(prompt);
+    }, 0);
+  };
 
   return (
-    <div className="flex flex-col h-screen bg-background">
-      {/* Header */}
-      <header className="border-b border-border bg-card">
-        <div className="container mx-auto px-4 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <img src={liquenoLogo} alt="Liqueno logo" className="h-10 w-10 rounded-full" />
-            <div>
-              <h1 className="text-xl font-semibold text-foreground">Liqueno</h1>
-              <p className="text-sm text-muted-foreground">Your helpful AI assistant</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {messages.length > 0 && (
+    <div className="flex h-[100dvh] w-full overflow-hidden bg-background">
+      <LiquenoSidebar
+        open={sidebarOpen}
+        onToggle={() => setSidebarOpen((prev) => !prev)}
+        isIncognito={isIncognito}
+        conversations={conversations}
+        activeConversationId={activeConversationId}
+        onSelectConversation={(id) => {
+          if (isIncognito) setIncognitoMode(false);
+          selectConversation(id);
+          setComposerMode("default");
+        }}
+        onNewChat={() => {
+          startNewChat();
+          setComposerMode("default");
+        }}
+        onCreateWithMode={handleCreateWithMode}
+        onOpenVoiceAssistant={() => setVoiceOpen(true)}
+        onSendStarterPrompt={handleSendStarter}
+        onRenameConversation={(id, topic) => void renameConversation(id, topic)}
+        onDeleteConversation={(id) => void deleteConversation(id)}
+        displayName={displayName}
+        userEmail={user.email}
+        avatarSrc={avatarSrc}
+        isAdmin={isAdmin}
+        onNavigateProfile={() => navigate("/profile")}
+        onNavigateSettings={() => navigate("/settings")}
+        onNavigateAdmin={() => navigate("/admin")}
+        onSignOut={() => void handleSignOut()}
+      />
+
+      {/* Main Chat Column */}
+      <div className="flex flex-col flex-1 min-w-0 h-full bg-background">
+        {/* Header */}
+        <header className="border-b border-border bg-card shrink-0">
+          <div className="px-3 md:px-4 py-2.5 md:py-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               <Button
+                type="button"
                 variant="ghost"
                 size="icon"
-                onClick={clearMessages}
-                title="Clear chat"
+                onClick={() => setSidebarOpen((prev) => !prev)}
+                aria-label="Toggle sidebar"
+                className={`h-9 w-9 shrink-0 ${sidebarOpen ? "md:hidden" : ""}`}
               >
-                <Trash2 className="h-5 w-5" />
+                <PanelLeft className="h-5 w-5" />
               </Button>
-            )}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="flex items-center gap-2 px-2"
-                >
-                  <Avatar className="h-7 w-7">
-                    <AvatarImage src={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture} alt="avatar" />
-                    <AvatarFallback className="text-xs">
-                      {(profile?.username || user?.user_metadata?.full_name || user?.user_metadata?.username || user?.email || "U").charAt(0).toUpperCase()}
-                    </AvatarFallback>
-                  </Avatar>
-                  <span className="hidden sm:inline text-sm font-medium max-w-[100px] truncate">
-                    {user?.user_metadata?.full_name || user?.user_metadata?.username || user?.email?.split("@")[0]}
-                  </span>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
-                <DropdownMenuLabel className="font-normal">
-                  <p className="text-sm font-medium truncate">
-                    {user?.user_metadata?.full_name || user?.user_metadata?.username || "User"}
-                  </p>
-                  <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
-                </DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => navigate("/profile")}>
-                  <User className="mr-2 h-4 w-4" />
-                  Profile
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => navigate("/settings")}>
-                  <Settings className="mr-2 h-4 w-4" />
-                  Settings
-                </DropdownMenuItem>
-                {isAdmin && (
-                  <DropdownMenuItem onClick={() => navigate("/admin")}>
-                    <ShieldCheck className="mr-2 h-4 w-4" />
-                    Admin
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={handleSignOut} className="text-destructive focus:text-destructive">
-                  <LogOut className="mr-2 h-4 w-4" />
-                  Logout
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
-
-      {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto">
-        <div className="container mx-auto px-4 py-6 max-w-4xl">
-          {messages.length === 0 ? (
-            <WelcomeScreen onPromptClick={sendMessage} />
-          ) : (
-            <div className="space-y-4">
-              {messages.map((message, index) => (
-                <ChatMessage
-                  key={index}
-                  role={message.role}
-                  content={message.content}
-                  userAvatarUrl={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture}
-                  userName={profile?.username || user?.user_metadata?.full_name || user?.email}
-                />
-              ))}
-              {isLoading && (
-                <div className="flex gap-3 justify-start">
-                  <img src={liquenoLogo} alt="Liqueno" className="h-8 w-8 rounded-full animate-pulse" />
-                  <div className="bg-muted rounded-2xl px-4 py-3">
-                    <div className="flex gap-1">
-                      <div className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce" style={{ animationDelay: "0ms" }} />
-                      <div className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce" style={{ animationDelay: "150ms" }} />
-                      <div className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce" style={{ animationDelay: "300ms" }} />
-                    </div>
-                  </div>
+              {(isIncognito || activeInsights) && (
+                <div className="min-w-0">
+                  <h1 className="text-base md:text-lg font-semibold text-foreground leading-tight truncate">
+                    {isIncognito ? "Incognito Chat" : activeInsights?.topic}
+                  </h1>
+                  {(isIncognito || activeInsights?.about) && (
+                    <p className="text-xs text-muted-foreground truncate">
+                      {isIncognito
+                        ? "Private mode — not saved to history"
+                        : activeInsights?.about}
+                    </p>
+                  )}
                 </div>
               )}
-              <div ref={messagesEndRef} />
             </div>
-          )}
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {messages.length > 0 && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={clearMessages}
+                  title={isIncognito ? "Clear incognito chat" : "Delete current chat"}
+                >
+                  <Trash2 className="h-4.5 w-4.5" />
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant={isIncognito ? "secondary" : "ghost"}
+                size="sm"
+                aria-pressed={isIncognito}
+                onClick={handleToggleIncognito}
+                title={
+                  isIncognito
+                    ? "Incognito chat is ON (stays on across visits) — click to turn off"
+                    : "Turn on Incognito chat (won't save to history)"
+                }
+                className={`h-9 rounded-full gap-1.5 px-3 transition-colors ${
+                  isIncognito
+                    ? "bg-violet-600/20 text-violet-700 dark:text-violet-300 border border-violet-500/40 hover:bg-violet-600/30"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Ghost className="h-4 w-4 shrink-0" />
+                <span className="text-xs font-medium">
+                  {isIncognito ? "Incognito ON" : "Incognito"}
+                </span>
+              </Button>
+            </div>
+          </div>
+        </header>
+
+        {/* Messages Area */}
+        <div className="flex-1 overflow-y-auto min-h-0">
+          <div
+            className={`container mx-auto px-3 md:px-4 max-w-4xl ${
+              messages.length === 0 ? "py-0 md:py-6" : "py-4 md:py-6"
+            }`}
+          >
+            {messages.length === 0 ? (
+              <WelcomeScreen
+                onSend={sendMessage}
+                disabled={isLoading}
+                onOpenVoiceAssistant={() => setVoiceOpen(true)}
+                activeMode={composerMode}
+                onModeChange={setComposerMode}
+              />
+            ) : (
+              <div className="space-y-4">
+                {messages.map((message, index) => (
+                  <ChatMessage
+                    key={index}
+                    role={message.role}
+                    content={message.content}
+                    userAvatarUrl={avatarSrc}
+                    userName={displayName}
+                    highlightsEnabled={false}
+                  />
+                ))}
+                  {isLoading && (
+                    <div className="flex gap-3 justify-start">
+                      <img
+                        src={liquenoLogo}
+                        alt="Liqueno"
+                        className="h-8 w-8 rounded-full animate-pulse"
+                      />
+                      <div className="bg-muted rounded-2xl px-4 py-3">
+                        <div className="flex gap-1">
+                          <div
+                            className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce"
+                            style={{ animationDelay: "0ms" }}
+                          />
+                          <div
+                            className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce"
+                            style={{ animationDelay: "150ms" }}
+                          />
+                          <div
+                            className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce"
+                            style={{ animationDelay: "300ms" }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  <div ref={messagesEndRef} />
+                </div>
+            )}
+          </div>
         </div>
+
+        {/* Input Area (docked once conversation starts) */}
+        {messages.length > 0 && (
+          <div className="border-t border-border bg-card/80 backdrop-blur-sm shrink-0">
+            <div className="container mx-auto px-3 md:px-4 py-3 md:py-4 max-w-4xl">
+              <ChatInput
+                onSend={sendMessage}
+                disabled={isLoading}
+                activeMode={composerMode}
+                onModeChange={setComposerMode}
+                onOpenVoiceAssistant={() => setVoiceOpen(true)}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Input Area */}
-      <div className="border-t border-border bg-card">
-        <div className="container mx-auto px-4 py-4 max-w-4xl">
-          <ChatInput onSend={sendMessage} disabled={isLoading} />
-        </div>
-      </div>
+      <VoiceAssistantModal
+        open={voiceOpen}
+        onOpenChange={setVoiceOpen}
+        onSendTranscript={(text) => void sendMessage(text)}
+        latestAssistantMessage={(() => {
+          const last = [...messages].reverse().find((m) => m.role === "assistant");
+          if (!last) return undefined;
+          return typeof last.content === "string"
+            ? last.content
+            : last.content.map((p) => p.text || "").join(" ");
+        })()}
+        assistantMessageCount={messages.filter((m) => m.role === "assistant").length}
+        isThinking={isLoading}
+      />
     </div>
   );
 };

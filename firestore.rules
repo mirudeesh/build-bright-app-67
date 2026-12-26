@@ -1,0 +1,189 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection users (ID: Firebase Auth UID) -> fields:
+//   - uid: string (required, immutable, == userId == request.auth.uid, size <= 128)
+//   - displayName: string (optional, size <= 100)
+//   - username: string (optional, matches ^[a-zA-Z0-9_]{0,30}$, size <= 30)
+//   - photoURL: string (optional, valid http/https URL or empty string, size <= 2048)
+//   - onboarded: bool (required)
+//   - role: string (required, 'user' on non-admin create, immutable except admin)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+// - Collection users_private (ID: Firebase Auth UID) -> fields:
+//   - uid: string (required, immutable, == userId == request.auth.uid, size <= 128)
+//   - email: string (required, valid email, immutable on update, size <= 320)
+//   - hasPassword: bool (required)
+//   - theme: string (optional, in ['light', 'dark', 'system'])
+//   - emailNotifications: bool (optional)
+//   - chatSounds: bool (optional)
+//   - language: string (optional, size <= 16)
+//   - updatedAt: timestamp (required)
+//
+// - Subcollection users/{userId}/conversations (ID: conversationId) -> fields:
+//   - id: string (required, immutable, == conversationId, size 1..64)
+//   - uid: string (required, immutable, == userId == request.auth.uid, size 1..128)
+//   - topic: string (required, size 1..120)
+//   - about: string (required, size <= 300)
+//   - customTitle: bool (required)
+//   - keywords: list (required, size <= 12)
+//   - keypoints: list (required, size <= 10)
+//   - messagesJson: string (required, size <= 200000)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on create/update)
+//
+// Access Matrix:
+// - users/{userId}:
+//   - get, list: owner (request.auth.uid == userId) or admin
+//   - create: owner (uid == userId == request.auth.uid, role == 'user', valid schema)
+//   - update: owner (valid schema, uid/createdAt/role unchanged) or admin
+//   - delete: owner or admin
+// - users/{userId}/conversations/{conversationId}:
+//   - get, list, create, update, delete: owner only (strict per-user chat history isolation)
+// - users_private/{userId}:
+//   - get, list, delete: owner only (strict PII isolation)
+//   - create: owner only (uid == userId == request.auth.uid, email matches verified auth token email if present, valid schema)
+//   - update: owner only (valid schema, uid/email unchanged)
+// - All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.email == 'notmirudeesh@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 320
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidOptionalUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && (url == '' || url.matches("^https://.*"));
+    }
+
+    function isValidUserProfile(data) {
+      return hasRequiredFields(['uid', 'onboarded', 'role', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(['uid', 'displayName', 'username', 'photoURL', 'onboarded', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
+        && (!('username' in data) || (data.username is string && data.username.size() <= 30 && data.username.matches("^[a-zA-Z0-9_]*$")))
+        && (!('photoURL' in data) || isValidOptionalUrl(data.photoURL))
+        && data.onboarded is bool
+        && data.role in ['user', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return hasRequiredFields(['uid', 'email', 'hasPassword', 'updatedAt'])
+        && hasOnlyAllowedFields(['uid', 'email', 'hasPassword', 'theme', 'emailNotifications', 'chatSounds', 'language', 'termsAccepted', 'termsAcceptedAt', 'termsVersion', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && isValidEmail(data.email)
+        && data.hasPassword is bool
+        && (!('theme' in data) || (data.theme is string && data.theme in ['light', 'dark', 'system']))
+        && (!('emailNotifications' in data) || data.emailNotifications is bool)
+        && (!('chatSounds' in data) || data.chatSounds is bool)
+        && (!('language' in data) || (data.language is string && data.language.size() <= 16))
+        && (!('termsAccepted' in data) || data.termsAccepted is bool)
+        && (!('termsAcceptedAt' in data) || data.termsAcceptedAt is timestamp)
+        && (!('termsVersion' in data) || (data.termsVersion is string && data.termsVersion.size() <= 24))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, convId) {
+      return hasRequiredFields(['id', 'uid', 'topic', 'about', 'customTitle', 'keywords', 'keypoints', 'messagesJson', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(['id', 'uid', 'topic', 'about', 'customTitle', 'keywords', 'keypoints', 'messagesJson', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == convId && data.id.size() > 0 && data.id.size() <= 64
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.topic is string && data.topic.size() > 0 && data.topic.size() <= 120 && data.topic.matches(".*\\S.*")
+        && data.about is string && data.about.size() <= 300
+        && data.customTitle is bool
+        && data.keywords is list && data.keywords.size() <= 12
+        && data.keypoints is list && data.keypoints.size() <= 10
+        && data.messagesJson is string && data.messagesJson.size() <= 200000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid);
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role == 'user'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && isValidUserProfile(request.resource.data);
+      allow update: if isValidUserProfile(request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && (
+          (isOwner(userId) && areImmutableFieldsUnchanged(['uid', 'createdAt', 'role']))
+          || (isAdmin() && areImmutableFieldsUnchanged(['uid', 'createdAt']))
+        );
+      allow delete: if isOwner(userId) || isAdmin();
+
+      match /conversations/{conversationId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && request.resource.data.uid == userId
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && isValidConversation(request.resource.data, conversationId);
+        allow update: if isOwner(userId)
+          && request.resource.data.uid == userId
+          && request.resource.data.updatedAt == request.time
+          && areImmutableFieldsUnchanged(['id', 'uid', 'createdAt'])
+          && isValidConversation(request.resource.data, conversationId);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    match /users_private/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if isAuthenticated() && resource.data.uid == request.auth.uid;
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (!('email' in request.auth.token) || request.resource.data.email == request.auth.token.email)
+        && isValidUserPrivate(request.resource.data);
+      allow update: if isOwner(userId)
+        && request.resource.data.updatedAt == request.time
+        && isValidUserPrivate(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid', 'email']);
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

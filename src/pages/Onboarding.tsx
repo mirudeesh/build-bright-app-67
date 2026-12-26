@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { doc, getDoc, updateDoc, serverTimestamp } from "firebase/firestore";
 import { z } from "zod";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Check, Loader2, X } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { Progress } from "@/components/ui/progress";
 import liquenoLogo from "@/assets/liqueno-logo.png";
@@ -19,14 +20,6 @@ const usernameSchema = z
   .max(30, "Username must be less than 30 characters")
   .regex(/^[a-zA-Z0-9_]+$/, "Only letters, numbers, and underscores allowed");
 
-type Availability =
-  | { status: "idle" }
-  | { status: "invalid"; message: string }
-  | { status: "checking" }
-  | { status: "available" }
-  | { status: "taken" }
-  | { status: "error"; message: string };
-
 const Onboarding = () => {
   const navigate = useNavigate();
   const { user, loading } = useAuth();
@@ -34,7 +27,7 @@ const Onboarding = () => {
   const [username, setUsername] = useState("");
   const [checking, setChecking] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [availability, setAvailability] = useState<Availability>({ status: "idle" });
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const [redirectProgress, setRedirectProgress] = useState(0);
 
@@ -45,106 +38,65 @@ const Onboarding = () => {
       return;
     }
 
-    const checkOnboarded = async () => {
-      const { data } = await supabase
-        .from("profiles")
-        .select("username, onboarded")
-        .eq("id", user.id)
-        .maybeSingle();
-
-      if (data?.onboarded) {
-        navigate("/");
-        return;
-      }
-
-      const suggested =
-        data?.username ||
-        user.user_metadata?.username ||
-        user.user_metadata?.full_name?.replace(/\s+/g, "_") ||
-        user.email?.split("@")[0] ||
-        "";
-      setUsername(suggested.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 30));
-      setChecking(false);
-    };
-
-    checkOnboarded();
-  }, [user, loading, navigate]);
-
-  // Real-time availability check (debounced)
-  useEffect(() => {
-    if (!user) return;
-    const trimmed = username.trim();
-    if (!trimmed) {
-      setAvailability({ status: "idle" });
-      return;
-    }
-    const parsed = usernameSchema.safeParse(trimmed);
-    if (!parsed.success) {
-      setAvailability({ status: "invalid", message: parsed.error.errors[0].message });
-      return;
-    }
-
-    setAvailability({ status: "checking" });
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      const { data, error } = await supabase.functions.invoke("check-username", {
-        body: { username: parsed.data },
+    const path = `users/${user.uid}`;
+    getDoc(doc(db, "users", user.uid))
+      .then((snap) => {
+        const data = snap.exists() ? snap.data() : null;
+        if (data?.onboarded) {
+          navigate("/");
+          return;
+        }
+        const suggested =
+          data?.username ||
+          user.displayName?.replace(/\s+/g, "_") ||
+          user.email?.split("@")[0] ||
+          "";
+        setUsername(suggested.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 30));
+        setChecking(false);
+      })
+      .catch((err) => {
+        handleFirestoreError(err, OperationType.GET, path);
+        setChecking(false);
       });
-
-      if (cancelled) return;
-      if (error || typeof data?.available !== "boolean") {
-        setAvailability({ status: "error", message: "Couldn't check availability" });
-        return;
-      }
-      setAvailability({ status: data.available ? "available" : "taken" });
-    }, 400);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [username, user]);
-
-  const canSubmit = availability.status === "available";
+  }, [user, loading, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    setErrorMsg(null);
 
     const parsed = usernameSchema.safeParse(username);
     if (!parsed.success) {
-      toast({ description: parsed.error.errors[0].message, variant: "destructive" });
-      return;
-    }
-    if (!canSubmit) {
-      toast({ description: "Please choose an available username", variant: "destructive" });
+      setErrorMsg(parsed.error.errors[0].message);
       return;
     }
 
     setSaving(true);
-    const { error } = await supabase
-      .from("profiles")
-      .update({ username: parsed.data, onboarded: true })
-      .eq("id", user.id);
-
-    setSaving(false);
-
-    if (error) {
-      const msg = /duplicate|unique/i.test(error.message)
-        ? "That username is already taken"
-        : error.message || "Failed to save profile";
-      toast({ description: msg, variant: "destructive" });
-      if (/duplicate|unique/i.test(error.message)) setAvailability({ status: "taken" });
-      return;
+    const path = `users/${user.uid}`;
+    try {
+      await updateDoc(doc(db, "users", user.uid), {
+        username: parsed.data,
+        onboarded: true,
+        updatedAt: serverTimestamp(),
+      });
+      toast({ description: "Welcome to Liqueno!" });
+      setSuccess(true);
+    } catch (err) {
+      console.error("Failed to save username:", err);
+      toast({ description: "Failed to save profile", variant: "destructive" });
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      } catch {
+        // Error surfaced via toast
+      }
+    } finally {
+      setSaving(false);
     }
-
-    toast({ description: "Welcome to Liqueno!" });
-    setSuccess(true);
   };
 
   useEffect(() => {
     if (!success) return;
-    const duration = 2000;
+    const duration = 1500;
     const interval = 50;
     let progress = 0;
     const progressTimer = setInterval(() => {
@@ -159,39 +111,6 @@ const Onboarding = () => {
       clearTimeout(redirectTimer);
     };
   }, [success, navigate]);
-
-  const statusNode = useMemo(() => {
-    switch (availability.status) {
-      case "checking":
-        return (
-          <span className="flex items-center gap-1 text-muted-foreground">
-            <Loader2 className="h-3 w-3 animate-spin" /> Checking availability…
-          </span>
-        );
-      case "available":
-        return (
-          <span className="flex items-center gap-1 text-green-600 dark:text-green-500">
-            <Check className="h-3 w-3" /> Username is available
-          </span>
-        );
-      case "taken":
-        return (
-          <span className="flex items-center gap-1 text-destructive">
-            <X className="h-3 w-3" /> Username is already taken
-          </span>
-        );
-      case "invalid":
-        return (
-          <span className="flex items-center gap-1 text-destructive">
-            <X className="h-3 w-3" /> {availability.message}
-          </span>
-        );
-      case "error":
-        return <span className="text-muted-foreground">{availability.message}</span>;
-      default:
-        return null;
-    }
-  }, [availability]);
 
   if (loading || checking) {
     return (
@@ -216,9 +135,6 @@ const Onboarding = () => {
           </CardHeader>
           <CardContent className="space-y-4">
             <Progress value={redirectProgress} className="h-2" />
-            <p className="text-sm text-muted-foreground">
-              Taking you into the app in a moment…
-            </p>
             <Button className="w-full" onClick={() => navigate("/")}>
               Go to app now
             </Button>
@@ -235,7 +151,7 @@ const Onboarding = () => {
           <img src={liquenoLogo} alt="Liqueno" className="h-14 w-14 rounded-full mx-auto mb-2" />
           <CardTitle>Choose your username</CardTitle>
           <CardDescription>
-            Pick a username for your Liqueno profile. You can change it later in Settings.
+            Pick a username for your Liqueno profile. You can change it later in Profile.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -251,12 +167,12 @@ const Onboarding = () => {
                 maxLength={30}
                 autoComplete="off"
               />
-              <div className="text-xs min-h-[1rem]">{statusNode}</div>
+              {errorMsg && <p className="text-xs text-destructive">{errorMsg}</p>}
               <p className="text-xs text-muted-foreground">
                 3–30 characters. Letters, numbers, and underscores only.
               </p>
             </div>
-            <Button type="submit" className="w-full" disabled={saving || !canSubmit}>
+            <Button type="submit" className="w-full" disabled={saving}>
               {saving ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />

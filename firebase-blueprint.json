@@ -1,0 +1,174 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Public-safe user profile fields stored separately from private PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name.",
+          "maxLength": 100
+        },
+        "username": {
+          "type": "string",
+          "description": "Chosen Liqueno username.",
+          "maxLength": 30,
+          "pattern": "^[a-zA-Z0-9_]*$"
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile avatar URL.",
+          "maxLength": 2048
+        },
+        "onboarded": {
+          "type": "boolean",
+          "description": "Whether the user has finished onboarding."
+        },
+        "role": {
+          "type": "string",
+          "description": "User role; always 'user' on client create.",
+          "enum": ["user", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "onboarded", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "Private User Settings & Contact Info",
+      "description": "Owner-only PII and account preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address.",
+          "maxLength": 320
+        },
+        "hasPassword": {
+          "type": "boolean",
+          "description": "Whether the user has linked/created a password credential."
+        },
+        "theme": {
+          "type": "string",
+          "description": "Preferred UI theme.",
+          "enum": ["light", "dark", "system"]
+        },
+        "emailNotifications": {
+          "type": "boolean",
+          "description": "Whether email notifications are enabled."
+        },
+        "chatSounds": {
+          "type": "boolean",
+          "description": "Whether chat notification sounds are enabled."
+        },
+        "language": {
+          "type": "string",
+          "description": "Preferred interface language code.",
+          "maxLength": 16
+        },
+        "termsAccepted": {
+          "type": "boolean",
+          "description": "Whether the user accepted the Terms of Service, Privacy Policy, Cookies Policy, and Copyright Notice."
+        },
+        "termsAcceptedAt": {
+          "type": "string",
+          "description": "Firestore timestamp when the user accepted the current legal policies."
+        },
+        "termsVersion": {
+          "type": "string",
+          "description": "Version identifier of the accepted legal policies.",
+          "maxLength": 24
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore timestamp when settings were last updated."
+        }
+      },
+      "required": ["uid", "email", "hasPassword", "updatedAt"]
+    },
+    "UserConversation": {
+      "title": "Saved Chat Conversation",
+      "description": "Owner-only saved Liqueno conversation with topic, summary, keypoints, keywords, and serialized messages.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Conversation ID matching document ID.",
+          "maxLength": 64
+        },
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this conversation.",
+          "maxLength": 128
+        },
+        "topic": {
+          "type": "string",
+          "description": "Short topic title for the conversation.",
+          "maxLength": 120
+        },
+        "about": {
+          "type": "string",
+          "description": "One-line summary describing what the conversation is about.",
+          "maxLength": 300
+        },
+        "customTitle": {
+          "type": "boolean",
+          "description": "Whether the user manually renamed the conversation topic."
+        },
+        "keywords": {
+          "type": "array",
+          "description": "Key extracted keywords highlighted in chat."
+        },
+        "keypoints": {
+          "type": "array",
+          "description": "Extracted key points and takeaways from the conversation."
+        },
+        "messagesJson": {
+          "type": "string",
+          "description": "JSON-serialized sanitized conversation messages (inline image data stripped).",
+          "maxLength": 200000
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore timestamp when the conversation was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore timestamp when the conversation was last updated."
+        }
+      },
+      "required": ["id", "uid", "topic", "about", "customTitle", "keywords", "keypoints", "messagesJson", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Per-user Liqueno profile (PII-free)."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": "UserConversation",
+      "description": "Owner-only saved chat history with topic, about summary, keypoints, and keywords."
+    },
+    "/users_private/{userId}": {
+      "schema": "UserPrivate",
+      "description": "Owner-only email, password flag, and app preferences."
+    }
+  }
+}

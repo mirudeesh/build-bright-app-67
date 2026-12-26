@@ -1,93 +1,130 @@
-import { Clock, TrendingUp, Newspaper, Trophy } from "lucide-react";
-import { Card } from "@/components/ui/card";
-import liquenoLogo from "@/assets/liqueno-logo.png";
-import ParticleEffect from "@/components/ParticleEffect";
+import { useRef, useState } from "react";
+import { Image as ImageIcon, Pencil, Globe } from "lucide-react";
+import ChatInput, { ComposerMode } from "@/components/ChatInput";
 
 interface WelcomeScreenProps {
-  onPromptClick: (prompt: string) => void;
+  onSend: (
+    message: string | { text: string; image: string },
+    options?: { think?: boolean; mode?: ComposerMode }
+  ) => void;
+  disabled?: boolean;
+  onOpenVoiceAssistant?: () => void;
+  activeMode?: ComposerMode;
+  onModeChange?: (mode: ComposerMode) => void;
 }
 
-const WelcomeScreen = ({ onPromptClick }: WelcomeScreenProps) => {
-  const examplePrompts = [
+const WelcomeScreen = ({
+  onSend,
+  disabled,
+  onOpenVoiceAssistant,
+  activeMode: controlledMode,
+  onModeChange,
+}: WelcomeScreenProps) => {
+  const [internalMode, setInternalMode] = useState<ComposerMode>("default");
+  const activeMode = controlledMode ?? internalMode;
+  const setActiveMode = (mode: ComposerMode) => {
+    setInternalMode(mode);
+    onModeChange?.(mode);
+  };
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const mobileActions: Array<{
+    mode: Exclude<ComposerMode, "default" | "think">;
+    icon: React.ComponentType<{ className?: string }>;
+    label: string;
+  }> = [
     {
-      icon: Clock,
-      text: "What time is it?",
-      description: "Get current time and date",
+      mode: "image",
+      icon: ImageIcon,
+      label: "Create an image or sticker",
     },
     {
-      icon: TrendingUp,
-      text: "What's the price of AAPL stock?",
-      description: "Check stock prices",
-    },
-    {
-      icon: Newspaper,
-      text: "Show me latest tech news",
-      description: "Get current headlines",
-    },
-    {
-      icon: Trophy,
-      text: "What are the latest NBA scores?",
-      description: "Sports scores and updates",
+      mode: "write",
+      icon: Pencil,
+      label: "Write or edit",
     },
   ];
 
-  return (
-    <div className="flex flex-col items-center justify-center h-full text-center space-y-8 py-8">
-      <div className="space-y-4">
-        <div className="relative h-32 w-32 mx-auto animate-float">
-          {/* Particle effect */}
-          <ParticleEffect />
-          {/* Outer glow ring */}
-          <div className="absolute -inset-4 bg-gradient-to-r from-cyan-500 via-blue-500 to-purple-500 rounded-full blur-2xl opacity-60 animate-pulse" />
-          {/* Secondary glow */}
-          <div className="absolute -inset-2 bg-gradient-to-br from-cyan-400/50 via-blue-400/50 to-purple-400/50 rounded-full blur-xl opacity-80" />
-          {/* Logo container */}
-          <div className="relative h-32 w-32 rounded-full flex items-center justify-center bg-background/80 backdrop-blur-md border border-white/20 shadow-2xl shadow-cyan-500/20">
-            <img src={liquenoLogo} alt="liqueno logo" className="h-24 w-24 rounded-full" />
-          </div>
-        </div>
-        <div>
-          <h2 className="text-3xl font-bold text-foreground mb-2">
-            Welcome to Liqueno
-          </h2>
-          <p className="text-muted-foreground text-lg">
-            Your intelligent assistant with real-time data access
-          </p>
-        </div>
-      </div>
+  const desktopActions: Array<{
+    mode: Exclude<ComposerMode, "default" | "think">;
+    icon: React.ComponentType<{ className?: string }>;
+    label: string;
+  }> = [
+    ...mobileActions,
+    {
+      mode: "search",
+      icon: Globe,
+      label: "Search the web",
+    },
+  ];
 
-      <div className="w-full max-w-2xl">
-        <p className="text-sm text-muted-foreground mb-4">Try asking about:</p>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {examplePrompts.map((prompt, index) => {
-            const Icon = prompt.icon;
+  const handleActionClick = (mode: Exclude<ComposerMode, "default" | "think">) => {
+    setActiveMode(mode);
+    setTimeout(() => inputRef.current?.focus(), 0);
+  };
+
+  return (
+    <div className="flex flex-col justify-end md:items-center md:justify-center min-h-[calc(100dvh-76px)] md:min-h-[calc(100dvh-140px)] pb-[max(1rem,env(safe-area-inset-bottom))] md:pb-0 md:px-4">
+      <div className="w-full max-w-2xl flex flex-col gap-4 md:gap-6">
+        {/* Desktop heading (kept from original layout) */}
+        <h2 className="hidden md:block text-3xl font-medium text-foreground text-center tracking-tight">
+          What&apos;s on your mind today?
+        </h2>
+
+        {/* Mobile quick actions positioned ABOVE the pill composer */}
+        <div className="flex md:hidden flex-col items-start gap-2 px-1">
+          {mobileActions.map((action) => {
+            const Icon = action.icon;
+            const isSelected = activeMode === action.mode;
             return (
-              <Card
-                key={index}
-                className="p-4 hover:bg-accent transition-colors cursor-pointer group border-border"
-                onClick={() => onPromptClick(prompt.text)}
+              <button
+                key={action.mode}
+                type="button"
+                onClick={() => handleActionClick(action.mode)}
+                className={`flex items-center gap-4 w-full rounded-2xl px-2 py-2.5 text-[17px] transition-colors text-left ${
+                  isSelected
+                    ? "bg-accent text-foreground font-medium"
+                    : "text-foreground/90 hover:bg-accent/50"
+                }`}
               >
-                <div className="flex items-start gap-3 text-left">
-                  <div className="h-10 w-10 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0 group-hover:bg-primary/20 transition-colors">
-                    <Icon className="h-5 w-5 text-primary" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium text-foreground mb-1 group-hover:text-primary transition-colors">
-                      {prompt.text}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {prompt.description}
-                    </p>
-                  </div>
-                </div>
-              </Card>
+                <Icon className="h-6 w-6 shrink-0 stroke-[1.75]" />
+                <span>{action.label}</span>
+              </button>
             );
           })}
         </div>
-      </div>
 
-      <div className="text-sm text-muted-foreground max-w-md">
-        <p>Or type your own question below to get started</p>
+        <ChatInput
+          onSend={onSend}
+          disabled={disabled}
+          activeMode={activeMode}
+          onModeChange={setActiveMode}
+          inputRef={inputRef}
+          onOpenVoiceAssistant={onOpenVoiceAssistant}
+        />
+
+        {/* Desktop quick actions positioned BELOW the pill composer (original layout) */}
+        <div className="hidden md:flex flex-col items-start gap-1 pt-1 pl-2">
+          {desktopActions.map((action) => {
+            const Icon = action.icon;
+            const isSelected = activeMode === action.mode;
+            return (
+              <button
+                key={action.mode}
+                type="button"
+                onClick={() => handleActionClick(action.mode)}
+                className={`flex items-center gap-3 w-full max-w-xs rounded-xl px-3 py-2.5 text-sm transition-colors text-left ${
+                  isSelected
+                    ? "bg-accent text-foreground font-medium"
+                    : "text-muted-foreground hover:text-foreground hover:bg-accent/60"
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{action.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

@@ -13,12 +13,13 @@ import ResetPassword from "./pages/ResetPassword";
 import Settings from "./pages/Settings";
 import Onboarding from "./pages/Onboarding";
 import Admin from "./pages/Admin";
+import Legal from "./pages/Legal";
 
 const queryClient = new QueryClient();
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem>
       <AuthProvider>
         <TooltipProvider>
           <Toaster />
@@ -32,6 +33,10 @@ const App = () => (
               <Route path="/settings" element={<Settings />} />
               <Route path="/onboarding" element={<Onboarding />} />
               <Route path="/admin" element={<Admin />} />
+              <Route path="/terms" element={<Legal />} />
+              <Route path="/privacy" element={<Legal />} />
+              <Route path="/cookies" element={<Legal />} />
+              <Route path="/copyright" element={<Legal />} />
               {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
               <Route path="*" element={<NotFound />} />
             </Routes>

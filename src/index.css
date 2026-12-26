@@ -50,38 +50,38 @@ All colors MUST be HSL.
   }
 
   .dark {
-    --background: 0 0% 0%;
-    --foreground: 0 0% 98%;
+    --background: 195 7% 12%;
+    --foreground: 0 0% 96%;
 
-    --card: 0 0% 8%;
-    --card-foreground: 0 0% 98%;
+    --card: 195 7% 12%;
+    --card-foreground: 0 0% 96%;
 
-    --popover: 0 0% 8%;
-    --popover-foreground: 0 0% 98%;
+    --popover: 195 7% 14%;
+    --popover-foreground: 0 0% 96%;
 
-    --primary: 0 0% 100%;
-    --primary-foreground: 0 0% 0%;
+    --primary: 0 0% 98%;
+    --primary-foreground: 195 7% 12%;
 
-    --secondary: 0 0% 15%;
-    --secondary-foreground: 0 0% 98%;
+    --secondary: 195 6% 18%;
+    --secondary-foreground: 0 0% 96%;
 
-    --muted: 0 0% 15%;
-    --muted-foreground: 0 0% 65%;
+    --muted: 195 6% 18%;
+    --muted-foreground: 195 5% 65%;
 
-    --accent: 0 0% 20%;
+    --accent: 195 6% 21%;
     --accent-foreground: 0 0% 98%;
 
     --destructive: 0 75% 55%;
     --destructive-foreground: 0 0% 98%;
 
-    --border: 0 0% 20%;
-    --input: 0 0% 20%;
-    --ring: 0 0% 100%;
-    
-    --chat-user-bg: 0 0% 100%;
-    --chat-user-text: 0 0% 0%;
-    --chat-ai-bg: 0 0% 8%;
-    --chat-ai-text: 0 0% 98%;
+    --border: 195 6% 22%;
+    --input: 195 6% 22%;
+    --ring: 174 72% 45%;
+
+    --chat-user-bg: 195 6% 22%;
+    --chat-user-text: 0 0% 98%;
+    --chat-ai-bg: 195 7% 15%;
+    --chat-ai-text: 0 0% 96%;
   }
 }
 
@@ -118,3 +118,68 @@ All colors MUST be HSL.
     opacity: 1;
   }
 }
+
+@keyframes toggle-squash-on {
+  0% {
+    transform: translateX(0) scaleX(1) scaleY(1);
+  }
+  35% {
+    transform: translateX(0.55rem) scaleX(1.32) scaleY(0.84);
+  }
+  70% {
+    transform: translateX(1.32rem) scaleX(0.92) scaleY(1.06);
+  }
+  100% {
+    transform: translateX(1.25rem) scaleX(1) scaleY(1);
+  }
+}
+
+@keyframes toggle-squash-off {
+  0% {
+    transform: translateX(1.25rem) scaleX(1) scaleY(1);
+  }
+  35% {
+    transform: translateX(0.7rem) scaleX(1.32) scaleY(0.84);
+  }
+  70% {
+    transform: translateX(-0.06rem) scaleX(0.92) scaleY(1.06);
+  }
+  100% {
+    transform: translateX(0) scaleX(1) scaleY(1);
+  }
+}
+
+@keyframes btn-progress-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.toggle-thumb-squash[data-state="checked"] {
+  animation: toggle-squash-on 320ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.toggle-thumb-squash[data-state="unchecked"] {
+  animation: toggle-squash-off 320ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.btn-progress-shimmer {
+  animation: btn-progress-sweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.ease-glide {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toggle-thumb-squash[data-state="checked"],
+  .toggle-thumb-squash[data-state="unchecked"],
+  .btn-progress-shimmer {
+    animation: none;
+  }
+}
+
+
