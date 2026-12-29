@@ -5,7 +5,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, Square, KeyRound, Cpu, Sparkles } from "lucide-react";
+import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, Square, KeyRound, Cpu, Sparkles, Activity, Loader2 } from "lucide-react";
 import {
   DEFAULT_VOICE_LANGUAGE,
   DEVICE_VOICE_KEY,
@@ -20,10 +20,13 @@ import {
 } from "@/lib/voiceConfig";
 import {
   AI_MODELS,
+  describeFallbackReason,
   fetchProviderStatus,
   getStoredModelId,
   setStoredModelId,
+  testAllModels,
   type LiquenoModelId,
+  type ModelProbeResult,
   type ProviderStatus,
 } from "@/lib/modelConfig";
 import {
@@ -73,6 +76,8 @@ const Settings = () => {
   const [ragEnabled, setRagEnabled] = useState<boolean>(getStoredRecentsRagEnabled);
   const [aiModel, setAiModel] = useState<LiquenoModelId>(getStoredModelId);
   const [providers, setProviders] = useState<ProviderStatus | null>(null);
+  const [testingModels, setTestingModels] = useState(false);
+  const [modelResults, setModelResults] = useState<ModelProbeResult[] | null>(null);
   const [language, setLanguage] = useState<string>(() => getStoredVoiceLanguage() || DEFAULT_VOICE_LANGUAGE);
   const [voicePreset, setVoicePreset] = useState<string>(getStoredVoicePresetId);
   const [deviceVoiceUri, setDeviceVoiceUri] = useState<string>(() => {
@@ -355,12 +360,55 @@ const Settings = () => {
 
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Cpu className="h-5 w-5" />
-              AI Model
+            <CardTitle className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="flex items-center gap-2">
+                <Cpu className="h-5 w-5" />
+                AI Model
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2.5 text-xs gap-1.5"
+                disabled={testingModels}
+                onClick={async () => {
+                  if (!user) return;
+                  setTestingModels(true);
+                  try {
+                    const token = await user.getIdToken();
+                    const res = await testAllModels(token);
+                    if (res) {
+                      setModelResults(res);
+                      const okCount = res.filter((r) => r.ok).length;
+                      toast({
+                        description: `${okCount}/${res.length} models responded successfully.`,
+                      });
+                    } else {
+                      toast({
+                        description: "Could not test models right now. Please wait a moment and try again.",
+                        variant: "destructive",
+                      });
+                    }
+                  } finally {
+                    setTestingModels(false);
+                  }
+                }}
+              >
+                {testingModels ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Testing...
+                  </>
+                ) : (
+                  <>
+                    <Activity className="h-3 w-3" />
+                    Test Models
+                  </>
+                )}
+              </Button>
             </CardTitle>
             <CardDescription>
-              Choose between Auto (Gemini) or NVIDIA Nemotron models. If an NVIDIA key isn&apos;t added yet, Liqueno automatically falls back to Gemini so chat keeps working.
+              Choose between Auto (Gemini) or NVIDIA Nemotron models. If a model is unavailable on your NVIDIA account, Liqueno automatically falls back so chat keeps working.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -423,8 +471,42 @@ const Settings = () => {
                         : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
                     }`}
                   >
-                    NVIDIA Nemotron: {providers.nvidia ? "Active" : "Add NVIDIA_API_KEY (fallback active)"}
+                    NVIDIA Nemotron: {providers.nvidia ? "Key set" : "Add NVIDIA_API_KEY (fallback active)"}
                   </span>
+                </div>
+              )}
+              {modelResults && (
+                <div className="mt-2 rounded-lg border border-border bg-muted/30 p-2.5 space-y-1.5">
+                  {modelResults.map((r) => {
+                    const meta = AI_MODELS.find((m) => m.id === r.id);
+                    return (
+                      <div key={r.id} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-foreground truncate">
+                          {meta?.name || r.id}
+                        </span>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                            r.ok
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-destructive/15 text-destructive"
+                          }`}
+                          title={r.ok ? "Working" : describeFallbackReason(r.code)}
+                        >
+                          {r.ok
+                            ? `Working · ${r.latencyMs}ms`
+                            : r.code === "nvidia_404"
+                              ? "404 · Not enabled"
+                              : r.code === "nvidia_401"
+                                ? "401 · Auth blocked"
+                                : r.code === "nvidia_timeout"
+                                  ? "Timeout"
+                                  : r.code === "nvidia_429"
+                                    ? "429 · Busy"
+                                    : `Error (${r.status})`}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

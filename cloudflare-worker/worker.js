@@ -2,7 +2,7 @@
  * Liqueno AI Chat & Neural Voice Proxy — Cloudflare Worker (Hardened)
  *
  * Security:
- * - Verifies Firebase Auth ID tokens on every POST /api/chat and POST /api/tts request.
+ * - Verifies Firebase Auth ID tokens on every POST /api/chat, /api/tts, and /api/models/test request.
  * - Reads GEMINI_API_KEY, NVIDIA_API_KEY, and ELEVENLABS_API_KEY strictly from encrypted Worker secrets.
  * - Strict CORS allowlist (no wildcard, rejects unknown Origins on preflight and POST).
  * - Per-user & per-IP sliding-window rate limiting.
@@ -29,19 +29,30 @@ const RATE_LIMIT_MAX_PER_USER = 20;
 const RATE_LIMIT_MAX_PER_IP = 40;
 const TTS_RATE_LIMIT_MAX_PER_USER = 30;
 const TTS_RATE_LIMIT_MAX_PER_IP = 60;
+const PROBE_RATE_LIMIT_MAX_PER_USER = 6;
+const NVIDIA_TIMEOUT_MS = 18_000;
+const PROBE_TIMEOUT_MS = 10_000;
 
 const NVIDIA_MODELS = {
   "nemotron-lightning": {
     id: "nvidia/nemotron-3.5-lightning-30b-a3b",
     supportsVision: false,
+    fallbacks: ["nemotron-super", "nemotron-nano"],
   },
   "nemotron-super": {
     id: "nvidia/nemotron-3.5-super-vl-120b-a12b",
     supportsVision: true,
+    fallbacks: ["nemotron-lightning", "nemotron-nano"],
   },
   "nemotron-ultra": {
     id: "nvidia/nemotron-3-ultra-550b-a55b",
     supportsVision: false,
+    fallbacks: ["nemotron-super", "nemotron-lightning", "nemotron-nano"],
+  },
+  "nemotron-nano": {
+    id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    supportsVision: false,
+    fallbacks: ["nemotron-lightning", "nemotron-super"],
   },
 };
 
@@ -113,7 +124,6 @@ const LANGUAGE_NAMES = {
   ar: "Arabic",
 };
 
-// Per-isolate sliding window map (combine with Cloudflare WAF Rate Limiting rule for global enforcement)
 const rateBuckets = new Map();
 
 function checkRateLimit(key, limit) {
@@ -152,7 +162,8 @@ function corsHeaders(origin) {
     headers["Access-Control-Allow-Origin"] = origin;
     headers["Access-Control-Allow-Methods"] = "GET, HEAD, POST, OPTIONS";
     headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization";
-    headers["Access-Control-Expose-Headers"] = "X-TTS-Provider, X-Liqueno-Model, X-Liqueno-Fallback";
+    headers["Access-Control-Expose-Headers"] =
+      "X-TTS-Provider, X-Liqueno-Model, X-Liqueno-Fallback, X-Liqueno-Fallback-Code";
     headers["Access-Control-Max-Age"] = "86400";
   }
   return headers;
@@ -169,6 +180,21 @@ function jsonResponse(payload, status, origin, extraHeaders = {}) {
       ...extraHeaders,
     },
   });
+}
+
+function fetchWithTimeout(url, init, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
+function classifyNvidiaStatus(status) {
+  if (status === 404) return "nvidia_404";
+  if (status === 401) return "nvidia_401";
+  if (status === 403) return "nvidia_403";
+  if (status === 429) return "nvidia_429";
+  if (status === 408 || status === 504) return "nvidia_timeout";
+  return `nvidia_${status || "error"}`;
 }
 
 async function verifyFirebaseIdToken(authHeader, firebaseApiKey) {
@@ -364,6 +390,8 @@ function streamOpenAiSse(upstream, origin, extraHeaders = {}) {
   (async () => {
     const reader = upstream.body.getReader();
     let buffer = "";
+    let emittedContent = false;
+    let reasoningFallback = "";
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -374,24 +402,40 @@ function streamOpenAiSse(upstream, origin, extraHeaders = {}) {
         while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
           const line = buffer.slice(0, newlineIdx).replace(/\r$/, "");
           buffer = buffer.slice(newlineIdx + 1);
-          if (!line.startsWith("data: ")) continue;
-          const jsonStr = line.slice(6).trim();
+          if (!line.startsWith("data:")) continue;
+          const jsonStr = line.slice(5).trim();
           if (!jsonStr || jsonStr === "[DONE]") continue;
 
           try {
             const evt = JSON.parse(jsonStr);
-            const delta = evt?.choices?.[0]?.delta?.content;
+            const deltaObj = evt?.choices?.[0]?.delta;
+            const delta = deltaObj?.content ?? evt?.choices?.[0]?.message?.content;
             if (typeof delta === "string" && delta) {
+              emittedContent = true;
               await writer.write(
                 encoder.encode(
                   `data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`
                 )
               );
+            } else if (
+              !emittedContent &&
+              typeof deltaObj?.reasoning_content === "string" &&
+              reasoningFallback.length < 4000
+            ) {
+              reasoningFallback += deltaObj.reasoning_content;
             }
           } catch {
             // Skip malformed event line
           }
         }
+      }
+      // If a reasoning model hit max_tokens before writing delta.content, surface its text instead of a blank reply
+      if (!emittedContent && reasoningFallback.trim()) {
+        await writer.write(
+          encoder.encode(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: reasoningFallback.trim() } }] })}\n\n`
+          )
+        );
       }
       await writer.write(encoder.encode("data: [DONE]\n\n"));
     } finally {
@@ -418,6 +462,147 @@ function base64ToUint8Array(base64) {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+async function handleModelTest(request, env, origin) {
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    return jsonResponse({ error: "Origin not allowed." }, 403, origin);
+  }
+
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  const firebaseUser = await verifyFirebaseIdToken(
+    request.headers.get("Authorization"),
+    env.FIREBASE_API_KEY
+  );
+  if (!firebaseUser) {
+    return jsonResponse({ error: "Please sign in to test models." }, 401, origin);
+  }
+
+  const probeLimit = checkRateLimit(
+    `probe:${firebaseUser.localId || clientIp}`,
+    PROBE_RATE_LIMIT_MAX_PER_USER
+  );
+  if (!probeLimit.allowed) {
+    return jsonResponse(
+      { error: "Please wait a moment before testing models again." },
+      429,
+      origin,
+      { "Retry-After": String(probeLimit.retryAfterSec) }
+    );
+  }
+
+  const probeGemini = async () => {
+    const start = Date.now();
+    if (!env.GEMINI_API_KEY) {
+      return { id: "auto", ok: false, status: 503, code: "missing_key", latencyMs: 0 };
+    }
+    try {
+      const resp = await fetchWithTimeout(
+        "https://generativelanguage.googleapis.com/v1beta/interactions",
+        {
+          method: "POST",
+          headers: {
+            "x-goog-api-key": env.GEMINI_API_KEY,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: "gemini-3.5-flash-lite",
+            input: [{ type: "text", text: "OK" }],
+            stream: false,
+            store: false,
+            generation_config: { max_output_tokens: 8 },
+          }),
+        },
+        PROBE_TIMEOUT_MS
+      );
+      return {
+        id: "auto",
+        ok: resp.ok,
+        status: resp.status,
+        code: resp.ok ? "ok" : `gemini_${resp.status}`,
+        latencyMs: Date.now() - start,
+      };
+    } catch (err) {
+      const isAbort = err && typeof err === "object" && err.name === "AbortError";
+      return {
+        id: "auto",
+        ok: false,
+        status: isAbort ? 504 : 502,
+        code: isAbort ? "timeout" : "network_error",
+        latencyMs: Date.now() - start,
+      };
+    }
+  };
+
+  const probeNvidia = async (key) => {
+    const start = Date.now();
+    const spec = NVIDIA_MODELS[key];
+    if (!env.NVIDIA_API_KEY) {
+      return { id: key, ok: false, status: 503, code: "nvidia_missing_key", latencyMs: 0 };
+    }
+    try {
+      const resp = await fetchWithTimeout(
+        "https://integrate.api.nvidia.com/v1/chat/completions",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.NVIDIA_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: spec.id,
+            messages: [{ role: "user", content: "Reply OK" }],
+            stream: false,
+            max_tokens: 16,
+            temperature: 0.2,
+            chat_template_kwargs: { enable_thinking: false },
+          }),
+        },
+        PROBE_TIMEOUT_MS
+      );
+      if (!resp.ok) {
+        await resp.text().catch(() => "");
+        return {
+          id: key,
+          ok: false,
+          status: resp.status,
+          code: classifyNvidiaStatus(resp.status),
+          latencyMs: Date.now() - start,
+        };
+      }
+      const data = await resp.json().catch(() => null);
+      const text =
+        data?.choices?.[0]?.message?.content ||
+        data?.choices?.[0]?.message?.reasoning_content ||
+        "";
+      return {
+        id: key,
+        ok: Boolean(text),
+        status: resp.status,
+        code: text ? "ok" : "nvidia_empty",
+        latencyMs: Date.now() - start,
+      };
+    } catch (err) {
+      const isAbort = err && typeof err === "object" && err.name === "AbortError";
+      return {
+        id: key,
+        ok: false,
+        status: isAbort ? 504 : 502,
+        code: isAbort ? "nvidia_timeout" : "nvidia_network_error",
+        latencyMs: Date.now() - start,
+      };
+    }
+  };
+
+  const results = await Promise.all([
+    probeGemini(),
+    probeNvidia("nemotron-lightning"),
+    probeNvidia("nemotron-super"),
+    probeNvidia("nemotron-ultra"),
+    probeNvidia("nemotron-nano"),
+  ]);
+
+  return jsonResponse({ ok: true, results }, 200, origin);
 }
 
 async function handleChat(request, env, origin) {
@@ -506,6 +691,7 @@ async function handleChat(request, env, origin) {
   const systemPrompt = systemParts.join(" ");
   const maxOutputTokens = think ? 2048 : 1024;
   let fallbackHeader = "";
+  let fallbackCode = "";
 
   // Route to NVIDIA Nemotron NIM when requested and NVIDIA_API_KEY is configured
   const nvidiaSpec = Object.prototype.hasOwnProperty.call(NVIDIA_MODELS, requestedModel)
@@ -514,55 +700,84 @@ async function handleChat(request, env, origin) {
 
   if (nvidiaSpec && mode !== "search") {
     if (env.NVIDIA_API_KEY) {
-      const targetSpec =
-        built.hasImage && !nvidiaSpec.supportsVision
-          ? NVIDIA_MODELS["nemotron-super"]
-          : nvidiaSpec;
-      try {
-        const nvidiaResp = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${env.NVIDIA_API_KEY}`,
-            "Content-Type": "application/json",
-            Accept: "text/event-stream",
-          },
-          body: JSON.stringify({
+      const attemptKeys = [];
+      const firstKey =
+        built.hasImage && !nvidiaSpec.supportsVision ? "nemotron-super" : requestedModel;
+      attemptKeys.push(firstKey);
+      for (const fbKey of NVIDIA_MODELS[firstKey].fallbacks || []) {
+        if (!attemptKeys.includes(fbKey) && (!built.hasImage || NVIDIA_MODELS[fbKey].supportsVision)) {
+          attemptKeys.push(fbKey);
+        }
+      }
+
+      for (let i = 0; i < attemptKeys.length; i++) {
+        const key = attemptKeys[i];
+        const targetSpec = NVIDIA_MODELS[key];
+        try {
+          const payload = {
             model: targetSpec.id,
             messages: buildOpenAiMessages(systemPrompt, body?.messages, targetSpec.supportsVision),
             stream: true,
-            max_tokens: maxOutputTokens,
-            temperature: 0.6,
-          }),
-        });
-        if (nvidiaResp.ok && nvidiaResp.body) {
-          return streamOpenAiSse(nvidiaResp, origin, { "X-Liqueno-Model": targetSpec.id });
-        }
-        const errBody = await nvidiaResp.text().catch(() => "");
-        console.error("NVIDIA upstream error:", targetSpec.id, nvidiaResp.status, errBody.slice(0, 200));
-        if (!env.GEMINI_API_KEY) {
-          return jsonResponse(
+            max_tokens: think ? 3072 : 1200,
+            temperature: 0.7,
+            top_p: 0.95,
+            // Turn off hidden reasoning trace by default so delta.content is always populated
+            chat_template_kwargs: think
+              ? { enable_thinking: true }
+              : { enable_thinking: false },
+          };
+          const nvidiaResp = await fetchWithTimeout(
+            "https://integrate.api.nvidia.com/v1/chat/completions",
             {
-              error:
-                nvidiaResp.status === 429
-                  ? "NVIDIA Nemotron is busy right now. Please try again in a few seconds."
-                  : "NVIDIA Nemotron is unavailable right now. Please try again.",
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${env.NVIDIA_API_KEY}`,
+                "Content-Type": "application/json",
+                Accept: "text/event-stream",
+              },
+              body: JSON.stringify(payload),
             },
-            nvidiaResp.status === 429 ? 429 : 502,
-            origin
+            NVIDIA_TIMEOUT_MS
           );
+          if (nvidiaResp.ok && nvidiaResp.body) {
+            const extraHeaders = { "X-Liqueno-Model": targetSpec.id };
+            if (i > 0) {
+              extraHeaders["X-Liqueno-Fallback"] = key;
+              extraHeaders["X-Liqueno-Fallback-Code"] = fallbackCode || "nvidia_error";
+            }
+            return streamOpenAiSse(nvidiaResp, origin, extraHeaders);
+          }
+          const errBody = await nvidiaResp.text().catch(() => "");
+          console.error("NVIDIA upstream error:", targetSpec.id, nvidiaResp.status, errBody.slice(0, 200));
+          if (i === 0) fallbackCode = classifyNvidiaStatus(nvidiaResp.status);
+          // On 401/403 (account-level permission block), stop looping other NVIDIA models immediately
+          if (nvidiaResp.status === 401 || nvidiaResp.status === 403) break;
+        } catch (err) {
+          const isAbort = err && typeof err === "object" && err.name === "AbortError";
+          console.error("NVIDIA upstream exception:", targetSpec.id, isAbort ? "timeout" : "network");
+          if (i === 0) fallbackCode = isAbort ? "nvidia_timeout" : "nvidia_error";
+          if (isAbort) break;
         }
-        fallbackHeader = "gemini";
-      } catch (err) {
-        console.error("NVIDIA upstream exception:", err instanceof Error ? err.message : "unknown");
-        if (!env.GEMINI_API_KEY) {
-          return jsonResponse({ error: "NVIDIA Nemotron is unavailable right now." }, 502, origin);
-        }
-        fallbackHeader = "gemini";
       }
+
+      if (!env.GEMINI_API_KEY) {
+        return jsonResponse(
+          {
+            error:
+              fallbackCode === "nvidia_429"
+                ? "NVIDIA Nemotron is busy right now. Please try again in a few seconds."
+                : "NVIDIA Nemotron is unavailable right now. Please try another model.",
+          },
+          fallbackCode === "nvidia_429" ? 429 : 502,
+          origin
+        );
+      }
+      fallbackHeader = "gemini";
     } else if (!env.GEMINI_API_KEY) {
       return jsonResponse({ error: "NVIDIA Nemotron API key is not configured yet." }, 503, origin);
     } else {
       fallbackHeader = "gemini";
+      fallbackCode = "nvidia_missing_key";
     }
   }
 
@@ -678,6 +893,7 @@ async function handleChat(request, env, origin) {
 
   const extraHeaders = { "X-Liqueno-Model": chosenModel };
   if (fallbackHeader) extraHeaders["X-Liqueno-Fallback"] = fallbackHeader;
+  if (fallbackCode) extraHeaders["X-Liqueno-Fallback-Code"] = fallbackCode;
 
   return new Response(readable, {
     status: 200,
@@ -737,12 +953,16 @@ async function handleTts(request, env, origin) {
     return jsonResponse({ error: parsedBody.error }, parsedBody.status, origin);
   }
 
-  const text = typeof parsedBody.data?.text === "string" ? parsedBody.data.text.trim().slice(0, MAX_TTS_CHARS) : "";
+  const text =
+    typeof parsedBody.data?.text === "string"
+      ? parsedBody.data.text.trim().slice(0, MAX_TTS_CHARS)
+      : "";
   if (!text) {
     return jsonResponse({ error: "Text cannot be empty." }, 400, origin);
   }
 
-  const rawVoiceId = typeof parsedBody.data?.voiceId === "string" ? parsedBody.data.voiceId.toLowerCase() : "rachel";
+  const rawVoiceId =
+    typeof parsedBody.data?.voiceId === "string" ? parsedBody.data.voiceId.toLowerCase() : "rachel";
   const profile = Object.prototype.hasOwnProperty.call(VOICE_PROFILES, rawVoiceId)
     ? VOICE_PROFILES[rawVoiceId]
     : VOICE_PROFILES.rachel;
@@ -752,7 +972,6 @@ async function handleTts(request, env, origin) {
       : "en";
   const langName = LANGUAGE_NAMES[rawLang] || "English";
 
-  // 1. Real ElevenLabs API when ELEVENLABS_API_KEY secret is configured
   if (env.ELEVENLABS_API_KEY) {
     try {
       const elModel = rawLang === "en" ? "eleven_flash_v2_5" : "eleven_multilingual_v2";
@@ -799,7 +1018,6 @@ async function handleTts(request, env, origin) {
     }
   }
 
-  // 2. Gemini 3.8 Neural TTS (free/existing GEMINI_API_KEY — studio-quality 24 kHz WAV)
   if (env.GEMINI_API_KEY) {
     const ttsStyle =
       rawLang !== "en" ? `${profile.style}, speaking natural ${langName}` : profile.style;
@@ -904,6 +1122,13 @@ export default {
         200,
         origin
       );
+    }
+
+    if (url.pathname === "/api/models/test") {
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "Method Not Allowed" }, 405, origin);
+      }
+      return handleModelTest(request, env, origin);
     }
 
     if (url.pathname === "/api/chat") {

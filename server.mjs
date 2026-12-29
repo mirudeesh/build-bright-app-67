@@ -399,9 +399,12 @@ async function handleChat(req, res) {
             model: targetSpec.id,
             messages: buildOpenAiMessages(systemPrompt, body.messages, targetSpec.supportsVision),
             stream: true,
-            max_tokens: maxOutputTokens,
-            temperature: 0.6,
+            max_tokens: think ? 3072 : 1200,
+            temperature: 0.7,
+            top_p: 0.95,
+            chat_template_kwargs: think ? { enable_thinking: true } : { enable_thinking: false },
           }),
+          signal: AbortSignal.timeout(18000),
         });
         if (nvidiaResp.ok && nvidiaResp.body) {
           res.writeHead(200, {

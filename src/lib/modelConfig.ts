@@ -2,7 +2,8 @@ export type LiquenoModelId =
   | "auto"
   | "nemotron-lightning"
   | "nemotron-super"
-  | "nemotron-ultra";
+  | "nemotron-ultra"
+  | "nemotron-nano";
 
 export interface LiquenoModelOption {
   id: LiquenoModelId;
@@ -54,6 +55,15 @@ export const AI_MODELS: LiquenoModelOption[] = [
     badge: "NVIDIA · 550B",
     supportsVision: false,
   },
+  {
+    id: "nemotron-nano",
+    name: "NVIDIA Nemotron 3 Nano Omni",
+    shortName: "Nemotron Nano",
+    provider: "nvidia",
+    description: "30B MoE · Fast omni-modal reasoning",
+    badge: "NVIDIA · Omni",
+    supportsVision: false,
+  },
 ];
 
 export function getModelOption(id?: string | null): LiquenoModelOption {
@@ -102,10 +112,47 @@ export function getHealthEndpoint(): string {
   return "/health";
 }
 
+export function getModelTestEndpoint(): string {
+  const chatUrl = getChatEndpoint();
+  if (/\/api\/chat\/?$/.test(chatUrl)) {
+    return chatUrl.replace(/\/api\/chat\/?$/, "/api/models/test");
+  }
+  return "/api/models/test";
+}
+
 export interface ProviderStatus {
   gemini: boolean;
   nvidia: boolean;
   elevenlabs: boolean;
+}
+
+export interface ModelProbeResult {
+  id: LiquenoModelId;
+  ok: boolean;
+  status: number;
+  code: string;
+  latencyMs: number;
+}
+
+export function describeFallbackReason(code?: string | null): string {
+  switch (code) {
+    case "nvidia_404":
+      return "not enabled on your NVIDIA account (404 Function not found)";
+    case "nvidia_401":
+      return "NVIDIA API key unauthorized — enable Public API Endpoints on build.nvidia.com (401)";
+    case "nvidia_403":
+      return "blocked by NVIDIA account permissions (403)";
+    case "nvidia_429":
+      return "rate limited by NVIDIA right now (429)";
+    case "nvidia_timeout":
+      return "NVIDIA timed out (account may need Public API Endpoints enabled)";
+    case "nvidia_missing_key":
+      return "NVIDIA_API_KEY not configured";
+    case "nvidia_empty":
+      return "returned an empty response";
+    default:
+      return "temporarily unavailable";
+  }
 }
 
 export async function fetchProviderStatus(): Promise<ProviderStatus | null> {
@@ -119,6 +166,26 @@ export async function fetchProviderStatus(): Promise<ProviderStatus | null> {
         nvidia: Boolean(data.providers.nvidia),
         elevenlabs: Boolean(data.providers.elevenlabs),
       };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function testAllModels(idToken: string): Promise<ModelProbeResult[] | null> {
+  try {
+    const resp = await fetch(getModelTestEndpoint(), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (Array.isArray(data?.results)) {
+      return data.results as ModelProbeResult[];
     }
     return null;
   } catch {

@@ -21,7 +21,12 @@ import {
 } from "@/lib/conversationInsights";
 import { getStoredVoiceAutoDetect, getStoredVoiceLanguage } from "@/lib/voiceConfig";
 import { buildRecentsRagContext, getStoredRecentsRagEnabled } from "@/lib/recentsRag";
-import { getChatEndpoint, getModelOption, getStoredModelId } from "@/lib/modelConfig";
+import {
+  describeFallbackReason,
+  getChatEndpoint,
+  getModelOption,
+  getStoredModelId,
+} from "@/lib/modelConfig";
 
 export type Message = ChatMessageRecord;
 
@@ -398,9 +403,15 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
         return;
       }
 
-      if (response.headers.get("X-Liqueno-Fallback") === "gemini" && selectedModel.provider === "nvidia") {
+      const fallbackTarget = response.headers.get("X-Liqueno-Fallback");
+      const fallbackCode = response.headers.get("X-Liqueno-Fallback-Code");
+      if (fallbackTarget && selectedModel.provider === "nvidia") {
+        const targetLabel =
+          fallbackTarget === "gemini"
+            ? "Gemini"
+            : getModelOption(fallbackTarget).shortName;
         toast({
-          description: `${selectedModel.shortName} isn't active yet — replied with Gemini instead.`,
+          description: `${selectedModel.shortName} ${describeFallbackReason(fallbackCode)} — replied with ${targetLabel} instead.`,
         });
       }
 
