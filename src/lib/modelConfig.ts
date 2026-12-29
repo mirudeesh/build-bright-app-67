@@ -13,6 +13,7 @@ export interface LiquenoModelOption {
   description: string;
   badge?: string;
   supportsVision: boolean;
+  limited?: boolean;
 }
 
 export const AI_MODEL_KEY = "liqueno_ai_model";
@@ -51,9 +52,10 @@ export const AI_MODELS: LiquenoModelOption[] = [
     name: "NVIDIA Nemotron 3 Ultra",
     shortName: "Nemotron Ultra",
     provider: "nvidia",
-    description: "550B MoE (55B active) · Frontier deep reasoning",
-    badge: "NVIDIA · 550B",
+    description: "550B MoE · Requires NVIDIA account access (falls back to Super VL)",
+    badge: "Limited",
     supportsVision: false,
+    limited: true,
   },
   {
     id: "nemotron-nano",

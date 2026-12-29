@@ -447,12 +447,41 @@ const Settings = () => {
                     <SelectLabel>NVIDIA Nemotron (NIM)</SelectLabel>
                     {AI_MODELS.filter((m) => m.provider === "nvidia").map((m) => (
                       <SelectItem key={m.id} value={m.id}>
-                        {m.name} — {m.description}
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>
+                            {m.name} — {m.description}
+                          </span>
+                          {m.limited && (
+                            <span className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                              Limited
+                            </span>
+                          )}
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectGroup>
                 </SelectContent>
               </Select>
+              {aiModel === "nemotron-ultra" && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                  <span>
+                    <strong>Limited:</strong> NVIDIA restricts Nemotron 3 Ultra on many free accounts (404). Liqueno automatically falls back to <strong>Super VL</strong>.
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-6 px-2 text-[11px] border-amber-500/40 hover:bg-amber-500/20"
+                    onClick={() => {
+                      setAiModel("nemotron-super");
+                      setStoredModelId("nemotron-super");
+                      toast({ description: "Switched chat model to NVIDIA Nemotron 3.5 Super VL." });
+                    }}
+                  >
+                    Use Super VL
+                  </Button>
+                </div>
+              )}
               {providers && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <span
