@@ -9,10 +9,43 @@ const INDEX_FILE = path.join(DIST_DIR, "index.html");
 const PORT = Number.parseInt(process.env.PORT || "8080", 10);
 const HOST = "0.0.0.0";
 const MAX_BODY_BYTES = 6 * 1024 * 1024; // 6 MB
+const MAX_TTS_BODY_BYTES = 16 * 1024; // 16 KB
 const MAX_IMAGE_DECODED_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_TEXT_CHARS = 8000;
+const MAX_TTS_CHARS = 1200;
 const ALLOWED_MODES = new Set(["default", "write", "search", "image"]);
 const ALLOWED_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const NVIDIA_MODELS = {
+  "nemotron-lightning": { id: "nvidia/nemotron-3.5-lightning-30b-a3b", supportsVision: false },
+  "nemotron-super": { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", supportsVision: true },
+  "nemotron-ultra": { id: "nvidia/nemotron-3-ultra-550b-a55b", supportsVision: false },
+};
+const VOICE_PROFILES = {
+  rachel: { geminiVoice: "Kore", style: "calm, warm, natural studio narrator, conversational and clear", elevenLabsId: "21m00Tcm4TlvDq8ikWAM" },
+  adam: { geminiVoice: "Charon", style: "deep, resonant, composed, cinematic male narrator", elevenLabsId: "pNInz6obpgDQGcFmaJgB" },
+  bella: { geminiVoice: "Aoede", style: "soft, warm, expressive, friendly storyteller", elevenLabsId: "EXAVITQu4vr4xnSDxMaL" },
+  josh: { geminiVoice: "Puck", style: "crisp, confident, upbeat, conversational young male", elevenLabsId: "TxGEqnHWrfWFTfGW9XjX" },
+  nova: { geminiVoice: "Leda", style: "warm, natural, friendly, conversational assistant", elevenLabsId: "21m00Tcm4TlvDq8ikWAM" },
+  orion: { geminiVoice: "Orus", style: "deep, calm, poised British-accented male", elevenLabsId: "onwK4e9ZLuTAKqWW03F9" },
+  aria: { geminiVoice: "Zephyr", style: "bright, lively, expressive female assistant", elevenLabsId: "MF3mGyEYCl7XYWbV9V6O" },
+  atlas: { geminiVoice: "Fenrir", style: "clear, steady, articulate, trustworthy male", elevenLabsId: "ErXwobaYiN019PkySvjV" },
+  kavya: { geminiVoice: "Sulafat", style: "warm, friendly, natural Indian English female", elevenLabsId: "21m00Tcm4TlvDq8ikWAM" },
+  sage: { geminiVoice: "Gacrux", style: "thoughtful, gentle, measured, calm narrator", elevenLabsId: "Xb7hH8MSUJpSbSDYk0k2" },
+};
+const LANGUAGE_NAMES = {
+  en: "English",
+  hi: "Hindi",
+  ta: "Tamil",
+  te: "Telugu",
+  ml: "Malayalam",
+  kn: "Kannada",
+  es: "Spanish",
+  fr: "French",
+  de: "German",
+  ja: "Japanese",
+  zh: "Chinese",
+  ar: "Arabic",
+};
 const ALLOWED_ORIGINS = new Set([
   "https://liqueno.cloud.run",
   "https://liqueno-z6ic4nmsva-el.a.run.app",
@@ -26,6 +59,7 @@ const CSP_POLICY = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https://lh3.googleusercontent.com https://storage.googleapis.com https://*.googleusercontent.com",
+  "media-src 'self' blob: data:",
   "connect-src 'self' https://liqueno-chat-proxy.notmirudeesh.workers.dev https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com wss://*.firebaseio.com",
   "frame-src 'self' https://polynomial-campaign-j7jcg.firebaseapp.com https://accounts.google.com",
   "object-src 'none'",
@@ -105,13 +139,13 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let total = 0;
     const chunks = [];
     req.on("data", (chunk) => {
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         reject(Object.assign(new Error("Payload too large"), { statusCode: 413 }));
         req.destroy();
         return;
@@ -178,9 +212,10 @@ function hasValidImageMagicBytes(base64Data, mime) {
 
 function buildGeminiInput(messages) {
   const turns = Array.isArray(messages) ? messages.slice(-10) : [];
-  if (turns.length === 0) return { items: [] };
+  if (turns.length === 0) return { items: [], hasImage: false };
 
   const items = [];
+  let hasImage = false;
   for (let i = 0; i < turns.length; i++) {
     const msg = turns[i];
     const roleLabel = msg?.role === "assistant" ? "Assistant" : "User";
@@ -214,6 +249,7 @@ function buildGeminiInput(messages) {
           if (!hasValidImageMagicBytes(b64, mime)) {
             return { error: "Image file signature does not match declared format." };
           }
+          hasImage = true;
           items.push({
             type: "image",
             mime_type: mime,
@@ -223,7 +259,41 @@ function buildGeminiInput(messages) {
       }
     }
   }
-  return { items };
+  return { items, hasImage };
+}
+
+function buildOpenAiMessages(systemPrompt, messages, allowVision) {
+  const turns = Array.isArray(messages) ? messages.slice(-10) : [];
+  const out = [{ role: "system", content: systemPrompt }];
+  for (let i = 0; i < turns.length; i++) {
+    const msg = turns[i];
+    const role = msg?.role === "assistant" ? "assistant" : "user";
+    const isLast = i === turns.length - 1;
+    if (typeof msg?.content === "string") {
+      const clipped = msg.content.slice(0, MAX_TEXT_CHARS).trim();
+      if (clipped) out.push({ role, content: clipped });
+    } else if (Array.isArray(msg?.content)) {
+      if (allowVision && isLast && role === "user") {
+        const parts = [];
+        for (const part of msg.content) {
+          if (part?.type === "text" && typeof part.text === "string" && part.text.trim()) {
+            parts.push({ type: "text", text: part.text.slice(0, MAX_TEXT_CHARS) });
+          } else if (part?.type === "image_url" && typeof part?.image_url?.url === "string") {
+            parts.push({ type: "image_url", image_url: { url: part.image_url.url } });
+          }
+        }
+        if (parts.length > 0) out.push({ role, content: parts });
+      } else {
+        const textOnly = msg.content
+          .filter((p) => p?.type === "text" && typeof p.text === "string")
+          .map((p) => p.text.slice(0, MAX_TEXT_CHARS))
+          .join("\n")
+          .trim();
+        if (textOnly) out.push({ role, content: textOnly });
+      }
+    }
+  }
+  return out;
 }
 
 async function handleChat(req, res) {
@@ -234,7 +304,8 @@ async function handleChat(req, res) {
   }
 
   const geminiApiKey = process.env.GEMINI_API_KEY;
-  if (!geminiApiKey) {
+  const nvidiaApiKey = process.env.NVIDIA_API_KEY;
+  if (!geminiApiKey && !nvidiaApiKey) {
     sendJson(res, 503, { error: "AI chat is temporarily unavailable." });
     return;
   }
@@ -277,20 +348,7 @@ async function handleChat(req, res) {
   const think = Boolean(body.think);
   const rawMode = typeof body.mode === "string" ? body.mode : "default";
   const mode = ALLOWED_MODES.has(rawMode) ? rawMode : "default";
-  const LANGUAGE_NAMES = {
-    en: "English",
-    hi: "Hindi",
-    ta: "Tamil",
-    te: "Telugu",
-    ml: "Malayalam",
-    kn: "Kannada",
-    es: "Spanish",
-    fr: "French",
-    de: "German",
-    ja: "Japanese",
-    zh: "Chinese",
-    ar: "Arabic",
-  };
+  const requestedModel = typeof body.model === "string" ? body.model : "auto";
   const rawLang = typeof body.preferredLanguage === "string"
     ? body.preferredLanguage.toLowerCase().split("-")[0]
     : "en";
@@ -316,9 +374,100 @@ async function handleChat(req, res) {
     systemParts.push("The user wants to create an image or sticker. Provide a crisp creative concept and polished generation prompt, and note clearly if direct image rendering is not enabled yet.");
   }
 
+  const systemPrompt = systemParts.join(" ");
   const maxOutputTokens = think ? 2048 : 1024;
+  let fallbackHeader = "";
+
+  const nvidiaSpec = Object.prototype.hasOwnProperty.call(NVIDIA_MODELS, requestedModel)
+    ? NVIDIA_MODELS[requestedModel]
+    : null;
+
+  if (nvidiaSpec && mode !== "search") {
+    if (nvidiaApiKey) {
+      const targetSpec = built.hasImage && !nvidiaSpec.supportsVision
+        ? NVIDIA_MODELS["nemotron-super"]
+        : nvidiaSpec;
+      try {
+        const nvidiaResp = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${nvidiaApiKey}`,
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify({
+            model: targetSpec.id,
+            messages: buildOpenAiMessages(systemPrompt, body.messages, targetSpec.supportsVision),
+            stream: true,
+            max_tokens: maxOutputTokens,
+            temperature: 0.6,
+          }),
+        });
+        if (nvidiaResp.ok && nvidiaResp.body) {
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "X-Liqueno-Model": targetSpec.id,
+          });
+          const reader = nvidiaResp.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              let newlineIdx;
+              while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
+                const line = buffer.slice(0, newlineIdx).replace(/\r$/, "");
+                buffer = buffer.slice(newlineIdx + 1);
+                if (!line.startsWith("data: ")) continue;
+                const jsonStr = line.slice(6).trim();
+                if (!jsonStr || jsonStr === "[DONE]") continue;
+                try {
+                  const evt = JSON.parse(jsonStr);
+                  const delta = evt?.choices?.[0]?.delta?.content;
+                  if (typeof delta === "string" && delta) {
+                    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`);
+                  }
+                } catch {
+                  // Ignore malformed event
+                }
+              }
+            }
+            res.write("data: [DONE]\n\n");
+          } finally {
+            res.end();
+          }
+          return;
+        }
+        if (!geminiApiKey) {
+          sendJson(res, nvidiaResp.status === 429 ? 429 : 502, {
+            error: "NVIDIA Nemotron is unavailable right now. Please try again.",
+          });
+          return;
+        }
+        fallbackHeader = "gemini";
+      } catch (err) {
+        console.error("Upstream NVIDIA attempt failed:", err);
+        if (!geminiApiKey) {
+          sendJson(res, 502, { error: "NVIDIA Nemotron is unavailable right now." });
+          return;
+        }
+        fallbackHeader = "gemini";
+      }
+    } else if (!geminiApiKey) {
+      sendJson(res, 503, { error: "NVIDIA Nemotron API key is not configured yet." });
+      return;
+    } else {
+      fallbackHeader = "gemini";
+    }
+  }
+
   const basePayload = {
-    system_instruction: systemParts.join(" "),
+    system_instruction: systemPrompt,
     input: built.items,
     stream: true,
     store: false,
@@ -343,6 +492,7 @@ async function handleChat(req, res) {
 
   let upstream = null;
   let lastStatus = 502;
+  let chosenModel = "gemini-3.5-flash-lite";
   for (const payload of candidates) {
     try {
       const attempt = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
@@ -355,6 +505,7 @@ async function handleChat(req, res) {
       });
       if (attempt.ok && attempt.body) {
         upstream = attempt;
+        chosenModel = payload.model;
         break;
       }
       lastStatus = attempt.status;
@@ -373,12 +524,15 @@ async function handleChat(req, res) {
     return;
   }
 
-  res.writeHead(200, {
+  const sseHeaders = {
     ...SECURITY_HEADERS,
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
-  });
+    "X-Liqueno-Model": chosenModel,
+  };
+  if (fallbackHeader) sseHeaders["X-Liqueno-Fallback"] = fallbackHeader;
+  res.writeHead(200, sseHeaders);
 
   const reader = upstream.body.getReader();
   const decoder = new TextDecoder();
@@ -416,6 +570,140 @@ async function handleChat(req, res) {
   } finally {
     res.end();
   }
+}
+
+async function handleTts(req, res) {
+  const origin = req.headers.origin;
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    sendJson(res, 403, { error: "Origin not allowed." });
+    return;
+  }
+
+  const geminiApiKey = process.env.GEMINI_API_KEY;
+  const elevenLabsApiKey = process.env.ELEVENLABS_API_KEY;
+  if (!geminiApiKey && !elevenLabsApiKey) {
+    sendJson(res, 503, { error: "Neural voice service is temporarily unavailable." });
+    return;
+  }
+
+  let firebaseUser = null;
+  try {
+    firebaseUser = await verifyFirebaseIdToken(req.headers.authorization);
+  } catch {
+    firebaseUser = null;
+  }
+  if (!firebaseUser) {
+    sendJson(res, 401, { error: "Please sign in to use Liqueno voice." });
+    return;
+  }
+
+  if (!checkRateLimit(`tts:uid:${firebaseUser.localId || req.socket.remoteAddress}`, 30)) {
+    sendJson(res, 429, { error: "Voice rate limit reached. Please wait a moment." });
+    return;
+  }
+
+  let body;
+  try {
+    body = await readJsonBody(req, MAX_TTS_BODY_BYTES);
+  } catch (err) {
+    sendJson(res, err?.statusCode || 400, { error: err instanceof Error ? err.message : "Invalid request" });
+    return;
+  }
+
+  const text = typeof body?.text === "string" ? body.text.trim().slice(0, MAX_TTS_CHARS) : "";
+  if (!text) {
+    sendJson(res, 400, { error: "Text cannot be empty." });
+    return;
+  }
+
+  const rawVoiceId = typeof body?.voiceId === "string" ? body.voiceId.toLowerCase() : "rachel";
+  const profile = Object.prototype.hasOwnProperty.call(VOICE_PROFILES, rawVoiceId)
+    ? VOICE_PROFILES[rawVoiceId]
+    : VOICE_PROFILES.rachel;
+  const rawLang = typeof body?.language === "string" ? body.language.toLowerCase().split("-")[0] : "en";
+  const langName = LANGUAGE_NAMES[rawLang] || "English";
+
+  if (elevenLabsApiKey) {
+    try {
+      const elModel = rawLang === "en" ? "eleven_flash_v2_5" : "eleven_multilingual_v2";
+      const elResp = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${profile.elevenLabsId}`, {
+        method: "POST",
+        headers: {
+          "xi-api-key": elevenLabsApiKey,
+          "Content-Type": "application/json",
+          Accept: "audio/mpeg",
+        },
+        body: JSON.stringify({
+          text,
+          model_id: elModel,
+          voice_settings: { stability: 0.5, similarity_boost: 0.78, style: 0.2, use_speaker_boost: true },
+        }),
+      });
+      if (elResp.ok) {
+        const audioBuf = Buffer.from(await elResp.arrayBuffer());
+        if (audioBuf.length > 200) {
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            "Content-Type": "audio/mpeg",
+            "Content-Length": audioBuf.length,
+            "Cache-Control": "no-store",
+            "X-TTS-Provider": "elevenlabs",
+          });
+          res.end(audioBuf);
+          return;
+        }
+      }
+    } catch (err) {
+      console.error("ElevenLabs TTS failed:", err);
+    }
+  }
+
+  if (geminiApiKey) {
+    const ttsStyle = rawLang !== "en" ? `${profile.style}, speaking natural ${langName}` : profile.style;
+    for (const model of ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]) {
+      try {
+        const gResp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "x-goog-api-key": geminiApiKey,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text, speechMetadata: { style: ttsStyle } }] }],
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: profile.geminiVoice } } },
+              },
+            }),
+          }
+        );
+        if (!gResp.ok) {
+          if (![429, 500, 503, 504].includes(gResp.status)) break;
+          continue;
+        }
+        const json = await gResp.json();
+        const inlineData = json?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (inlineData?.data) {
+          const audioBuf = Buffer.from(inlineData.data, "base64");
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            "Content-Type": inlineData.mimeType || "audio/wav",
+            "Content-Length": audioBuf.length,
+            "Cache-Control": "no-store",
+            "X-TTS-Provider": "gemini-3.8-tts",
+          });
+          res.end(audioBuf);
+          return;
+        }
+      } catch (err) {
+        console.error("Gemini TTS failed:", model, err);
+      }
+    }
+  }
+
+  sendJson(res, 502, { error: "Unable to synthesize speech right now." });
 }
 
 function sendFile(req, res, filePath, isIndex = false) {
@@ -555,6 +843,33 @@ const server = http.createServer((req, res) => {
   } catch {
     res.writeHead(400, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
     res.end("Bad Request");
+    return;
+  }
+
+  if (pathname === "/health" && (req.method === "GET" || req.method === "HEAD")) {
+    if (req.method === "HEAD") {
+      res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" });
+      res.end();
+      return;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      service: "liqueno-web",
+      providers: {
+        gemini: Boolean(process.env.GEMINI_API_KEY),
+        nvidia: Boolean(process.env.NVIDIA_API_KEY),
+        elevenlabs: Boolean(process.env.ELEVENLABS_API_KEY),
+      },
+    });
+    return;
+  }
+
+  if (pathname === "/api/tts") {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "Method Not Allowed" });
+      return;
+    }
+    void handleTts(req, res);
     return;
   }
 

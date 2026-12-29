@@ -1,7 +1,7 @@
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
-import { Bot, User, Copy, Check } from "lucide-react";
+import { Bot, User, Copy, Check, Volume2, Square } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -9,6 +9,8 @@ import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import liquenoLogo from "@/assets/liqueno-logo.png";
 import { buildHighlightRegex } from "@/lib/conversationInsights";
+import { speakWithNeuralVoice, stopAllSpeech, unlockAudioPlayback } from "@/lib/ttsClient";
+import { detectLanguageCode, getStoredVoiceAutoDetect, getStoredVoiceLanguage } from "@/lib/voiceConfig";
 
 interface ChatMessageProps {
   role: "user" | "assistant";
@@ -76,6 +78,7 @@ const ChatMessage = ({
   const isUser = role === "user";
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const highlightRegex = useMemo(() => {
@@ -85,6 +88,33 @@ const ChatMessage = ({
   }, [highlightsEnabled, focusedKeyword, highlightKeywords]);
 
   const focusedLower = focusedKeyword ? focusedKeyword.toLowerCase() : null;
+
+  const handleToggleSpeak = async () => {
+    if (speaking) {
+      stopAllSpeech();
+      setSpeaking(false);
+      return;
+    }
+    const textContent =
+      typeof content === "string"
+        ? content
+        : content.map((c) => (c.type === "text" ? c.text || "" : "")).join(" ");
+    if (!textContent.trim()) return;
+    unlockAudioPlayback();
+    const defaultLang = getStoredVoiceLanguage();
+    const lang = getStoredVoiceAutoDetect() ? detectLanguageCode(textContent, defaultLang) : defaultLang;
+    setSpeaking(true);
+    await speakWithNeuralVoice({
+      text: textContent,
+      language: lang,
+      onStart: () => setSpeaking(true),
+      onEnd: () => setSpeaking(false),
+      onError: (msg) => {
+        setSpeaking(false);
+        toast({ description: msg, variant: "destructive" });
+      },
+    });
+  };
 
   const handleCopy = async () => {
     try {
@@ -346,18 +376,35 @@ const ChatMessage = ({
         </div>
 
         {!isUser && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="absolute -top-2 -right-2 h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity bg-background border border-border shadow-sm hover:bg-accent"
-            onClick={handleCopy}
-          >
-            {copied ? (
-              <Check className="h-3.5 w-3.5 text-green-500" />
-            ) : (
-              <Copy className="h-3.5 w-3.5" />
-            )}
-          </Button>
+          <div className="absolute -top-2 -right-2 flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={speaking ? "Stop reading message" : "Read message aloud"}
+              title={speaking ? "Stop reading" : "Listen with your selected voice"}
+              className="h-7 w-7 bg-background border border-border shadow-sm hover:bg-accent"
+              onClick={() => void handleToggleSpeak()}
+            >
+              {speaking ? (
+                <Square className="h-3 w-3 fill-current text-blue-500" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Copy message"
+              className="h-7 w-7 bg-background border border-border shadow-sm hover:bg-accent"
+              onClick={handleCopy}
+            >
+              {copied ? (
+                <Check className="h-3.5 w-3.5 text-green-500" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+            </Button>
+          </div>
         )}
       </div>
 

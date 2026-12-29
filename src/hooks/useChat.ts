@@ -21,6 +21,7 @@ import {
 } from "@/lib/conversationInsights";
 import { getStoredVoiceAutoDetect, getStoredVoiceLanguage } from "@/lib/voiceConfig";
 import { buildRecentsRagContext, getStoredRecentsRagEnabled } from "@/lib/recentsRag";
+import { getChatEndpoint, getModelOption, getStoredModelId } from "@/lib/modelConfig";
 
 export type Message = ChatMessageRecord;
 
@@ -344,8 +345,10 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
     }
 
     try {
-      const chatEndpoint = import.meta.env.VITE_CHAT_API_URL?.trim() || "/api/chat";
+      const chatEndpoint = getChatEndpoint();
       const idToken = await currentUser.getIdToken();
+      const selectedModelId = getStoredModelId();
+      const selectedModel = getModelOption(selectedModelId);
 
       const queryText = typeof content === "string" ? content : content.text || "";
       let outgoingMessages: Message[] = nextHistory;
@@ -376,6 +379,7 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
           messages: outgoingMessages,
           think: Boolean(options?.think),
           mode: options?.mode || "default",
+          model: selectedModelId,
           preferredLanguage: getStoredVoiceLanguage(),
           autoDetectLanguage: getStoredVoiceAutoDetect(),
         }),
@@ -392,6 +396,12 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
           void persistConversationToFirestore(currentUser.uid, initialRecord);
         }
         return;
+      }
+
+      if (response.headers.get("X-Liqueno-Fallback") === "gemini" && selectedModel.provider === "nvidia") {
+        toast({
+          description: `${selectedModel.shortName} isn't active yet — replied with Gemini instead.`,
+        });
       }
 
       const finalAssistantText = await readSseStream(response.body, (assistantContent) => {

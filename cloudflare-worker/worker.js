@@ -1,13 +1,13 @@
 /**
- * Liqueno AI Chat Proxy — Cloudflare Worker (Free Tier, Hardened)
+ * Liqueno AI Chat & Neural Voice Proxy — Cloudflare Worker (Hardened)
  *
  * Security:
- * - Verifies Firebase Auth ID tokens on every POST /api/chat request.
- * - Reads GEMINI_API_KEY strictly from encrypted Worker secrets (`env.GEMINI_API_KEY`).
+ * - Verifies Firebase Auth ID tokens on every POST /api/chat and POST /api/tts request.
+ * - Reads GEMINI_API_KEY, NVIDIA_API_KEY, and ELEVENLABS_API_KEY strictly from encrypted Worker secrets.
  * - Strict CORS allowlist (no wildcard, rejects unknown Origins on preflight and POST).
  * - Per-user & per-IP sliding-window rate limiting.
- * - Request byte limit (6 MB), strict mode allowlist, text length caps, and raster image magic-byte validation.
- * - Output token spend caps (`max_output_tokens`).
+ * - Request byte limits, strict model/mode/voice allowlists, text length caps, and raster image magic-byte validation.
+ * - Output token spend caps (`max_output_tokens` / `max_tokens`).
  * - Security headers on every response and safe generic errors (no upstream leak).
  */
 
@@ -20,11 +20,98 @@ const ALLOWED_ORIGINS = new Set([
 const ALLOWED_MODES = new Set(["default", "write", "search", "image"]);
 const ALLOWED_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MAX_REQUEST_BYTES = 6 * 1024 * 1024; // 6 MB
+const MAX_TTS_REQUEST_BYTES = 16 * 1024; // 16 KB
 const MAX_IMAGE_DECODED_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_TEXT_CHARS = 8000;
+const MAX_TTS_CHARS = 1200;
 const RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
 const RATE_LIMIT_MAX_PER_USER = 20;
 const RATE_LIMIT_MAX_PER_IP = 40;
+const TTS_RATE_LIMIT_MAX_PER_USER = 30;
+const TTS_RATE_LIMIT_MAX_PER_IP = 60;
+
+const NVIDIA_MODELS = {
+  "nemotron-lightning": {
+    id: "nvidia/nemotron-3.5-lightning-30b-a3b",
+    supportsVision: false,
+  },
+  "nemotron-super": {
+    id: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    supportsVision: true,
+  },
+  "nemotron-ultra": {
+    id: "nvidia/nemotron-3-ultra-550b-a55b",
+    supportsVision: false,
+  },
+};
+
+const VOICE_PROFILES = {
+  rachel: {
+    geminiVoice: "Kore",
+    style: "calm, warm, natural studio narrator, conversational and clear",
+    elevenLabsId: "21m00Tcm4TlvDq8ikWAM",
+  },
+  adam: {
+    geminiVoice: "Charon",
+    style: "deep, resonant, composed, cinematic male narrator",
+    elevenLabsId: "pNInz6obpgDQGcFmaJgB",
+  },
+  bella: {
+    geminiVoice: "Aoede",
+    style: "soft, warm, expressive, friendly storyteller",
+    elevenLabsId: "EXAVITQu4vr4xnSDxMaL",
+  },
+  josh: {
+    geminiVoice: "Puck",
+    style: "crisp, confident, upbeat, conversational young male",
+    elevenLabsId: "TxGEqnHWrfWFTfGW9XjX",
+  },
+  nova: {
+    geminiVoice: "Leda",
+    style: "warm, natural, friendly, conversational assistant",
+    elevenLabsId: "21m00Tcm4TlvDq8ikWAM",
+  },
+  orion: {
+    geminiVoice: "Orus",
+    style: "deep, calm, poised British-accented male",
+    elevenLabsId: "onwK4e9ZLuTAKqWW03F9",
+  },
+  aria: {
+    geminiVoice: "Zephyr",
+    style: "bright, lively, expressive female assistant",
+    elevenLabsId: "MF3mGyEYCl7XYWbV9V6O",
+  },
+  atlas: {
+    geminiVoice: "Fenrir",
+    style: "clear, steady, articulate, trustworthy male",
+    elevenLabsId: "ErXwobaYiN019PkySvjV",
+  },
+  kavya: {
+    geminiVoice: "Sulafat",
+    style: "warm, friendly, natural Indian English female",
+    elevenLabsId: "21m00Tcm4TlvDq8ikWAM",
+  },
+  sage: {
+    geminiVoice: "Gacrux",
+    style: "thoughtful, gentle, measured, calm narrator",
+    elevenLabsId: "Xb7hH8MSUJpSbSDYk0k2",
+  },
+};
+
+const LANGUAGE_NAMES = {
+  en: "English",
+  hi: "Hindi",
+  ta: "Tamil",
+  te: "Telugu",
+  ml: "Malayalam",
+  kn: "Kannada",
+  es: "Spanish",
+  fr: "French",
+  de: "German",
+  ja: "Japanese",
+  zh: "Chinese",
+  ar: "Arabic",
+};
 
 // Per-isolate sliding window map (combine with Cloudflare WAF Rate Limiting rule for global enforcement)
 const rateBuckets = new Map();
@@ -38,7 +125,6 @@ function checkRateLimit(key, limit) {
   bucket.count += 1;
   rateBuckets.set(key, bucket);
 
-  // Light opportunistic cleanup so memory stays bounded
   if (rateBuckets.size > 2000) {
     for (const [k, v] of rateBuckets.entries()) {
       if (now - v.start >= RATE_LIMIT_WINDOW_MS) rateBuckets.delete(k);
@@ -66,6 +152,7 @@ function corsHeaders(origin) {
     headers["Access-Control-Allow-Origin"] = origin;
     headers["Access-Control-Allow-Methods"] = "GET, HEAD, POST, OPTIONS";
     headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization";
+    headers["Access-Control-Expose-Headers"] = "X-TTS-Provider, X-Liqueno-Model, X-Liqueno-Fallback";
     headers["Access-Control-Max-Age"] = "86400";
   }
   return headers;
@@ -154,16 +241,16 @@ function hasValidImageMagicBytes(base64Data, mime) {
   }
 }
 
-async function readBoundedJson(request) {
+async function readBoundedJson(request, maxBytes = MAX_REQUEST_BYTES) {
   const contentLengthHeader = request.headers.get("Content-Length");
   if (contentLengthHeader) {
     const declared = Number.parseInt(contentLengthHeader, 10);
-    if (!Number.isFinite(declared) || declared > MAX_REQUEST_BYTES) {
+    if (!Number.isFinite(declared) || declared > maxBytes) {
       return { error: "Request payload is too large.", status: 413 };
     }
   }
   const text = await request.text();
-  if (text.length > MAX_REQUEST_BYTES) {
+  if (text.length > maxBytes) {
     return { error: "Request payload is too large.", status: 413 };
   }
   try {
@@ -176,6 +263,7 @@ async function readBoundedJson(request) {
 function buildGeminiInput(messages) {
   const turns = Array.isArray(messages) ? messages.slice(-10) : [];
   const items = [];
+  let hasImage = false;
 
   for (let i = 0; i < turns.length; i++) {
     const msg = turns[i];
@@ -217,6 +305,7 @@ function buildGeminiInput(messages) {
           if (!hasValidImageMagicBytes(b64, mime)) {
             return { error: "Image file signature does not match declared format." };
           }
+          hasImage = true;
           items.push({
             type: "image",
             mime_type: mime,
@@ -227,7 +316,108 @@ function buildGeminiInput(messages) {
     }
   }
 
-  return { items };
+  return { items, hasImage };
+}
+
+function buildOpenAiMessages(systemPrompt, messages, allowVision) {
+  const turns = Array.isArray(messages) ? messages.slice(-10) : [];
+  const out = [{ role: "system", content: systemPrompt }];
+
+  for (let i = 0; i < turns.length; i++) {
+    const msg = turns[i];
+    const role = msg?.role === "assistant" ? "assistant" : "user";
+    const isLast = i === turns.length - 1;
+
+    if (typeof msg?.content === "string") {
+      const clipped = msg.content.slice(0, MAX_TEXT_CHARS).trim();
+      if (clipped) out.push({ role, content: clipped });
+    } else if (Array.isArray(msg?.content)) {
+      if (allowVision && isLast && role === "user") {
+        const parts = [];
+        for (const part of msg.content) {
+          if (part?.type === "text" && typeof part.text === "string" && part.text.trim()) {
+            parts.push({ type: "text", text: part.text.slice(0, MAX_TEXT_CHARS) });
+          } else if (part?.type === "image_url" && typeof part?.image_url?.url === "string") {
+            parts.push({ type: "image_url", image_url: { url: part.image_url.url } });
+          }
+        }
+        if (parts.length > 0) out.push({ role, content: parts });
+      } else {
+        const textOnly = msg.content
+          .filter((p) => p?.type === "text" && typeof p.text === "string")
+          .map((p) => p.text.slice(0, MAX_TEXT_CHARS))
+          .join("\n")
+          .trim();
+        if (textOnly) out.push({ role, content: textOnly });
+      }
+    }
+  }
+  return out;
+}
+
+function streamOpenAiSse(upstream, origin, extraHeaders = {}) {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+
+  (async () => {
+    const reader = upstream.body.getReader();
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let newlineIdx;
+        while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newlineIdx).replace(/\r$/, "");
+          buffer = buffer.slice(newlineIdx + 1);
+          if (!line.startsWith("data: ")) continue;
+          const jsonStr = line.slice(6).trim();
+          if (!jsonStr || jsonStr === "[DONE]") continue;
+
+          try {
+            const evt = JSON.parse(jsonStr);
+            const delta = evt?.choices?.[0]?.delta?.content;
+            if (typeof delta === "string" && delta) {
+              await writer.write(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`
+                )
+              );
+            }
+          } catch {
+            // Skip malformed event line
+          }
+        }
+      }
+      await writer.write(encoder.encode("data: [DONE]\n\n"));
+    } finally {
+      await writer.close();
+    }
+  })();
+
+  return new Response(readable, {
+    status: 200,
+    headers: {
+      ...baseSecurityHeaders(),
+      ...corsHeaders(origin),
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      ...extraHeaders,
+    },
+  });
+}
+
+function base64ToUint8Array(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 async function handleChat(request, env, origin) {
@@ -235,7 +425,7 @@ async function handleChat(request, env, origin) {
     return jsonResponse({ error: "Origin not allowed." }, 403, origin);
   }
 
-  if (!env.GEMINI_API_KEY) {
+  if (!env.GEMINI_API_KEY && !env.NVIDIA_API_KEY) {
     return jsonResponse({ error: "AI chat is temporarily unavailable." }, 503, origin);
   }
 
@@ -285,23 +475,11 @@ async function handleChat(request, env, origin) {
   const think = Boolean(body?.think);
   const rawMode = typeof body?.mode === "string" ? body.mode : "default";
   const mode = ALLOWED_MODES.has(rawMode) ? rawMode : "default";
-  const LANGUAGE_NAMES = {
-    en: "English",
-    hi: "Hindi",
-    ta: "Tamil",
-    te: "Telugu",
-    ml: "Malayalam",
-    kn: "Kannada",
-    es: "Spanish",
-    fr: "French",
-    de: "German",
-    ja: "Japanese",
-    zh: "Chinese",
-    ar: "Arabic",
-  };
-  const rawLang = typeof body?.preferredLanguage === "string"
-    ? body.preferredLanguage.toLowerCase().split("-")[0]
-    : "en";
+  const requestedModel = typeof body?.model === "string" ? body.model : "auto";
+  const rawLang =
+    typeof body?.preferredLanguage === "string"
+      ? body.preferredLanguage.toLowerCase().split("-")[0]
+      : "en";
   const preferredLangName = LANGUAGE_NAMES[rawLang] || "English";
   const autoDetectLanguage = body?.autoDetectLanguage !== false;
 
@@ -325,10 +503,71 @@ async function handleChat(request, env, origin) {
       "The user wants to create an image or sticker. Provide a creative concept and detailed prompt."
     );
   }
-
+  const systemPrompt = systemParts.join(" ");
   const maxOutputTokens = think ? 2048 : 1024;
+  let fallbackHeader = "";
+
+  // Route to NVIDIA Nemotron NIM when requested and NVIDIA_API_KEY is configured
+  const nvidiaSpec = Object.prototype.hasOwnProperty.call(NVIDIA_MODELS, requestedModel)
+    ? NVIDIA_MODELS[requestedModel]
+    : null;
+
+  if (nvidiaSpec && mode !== "search") {
+    if (env.NVIDIA_API_KEY) {
+      const targetSpec =
+        built.hasImage && !nvidiaSpec.supportsVision
+          ? NVIDIA_MODELS["nemotron-super"]
+          : nvidiaSpec;
+      try {
+        const nvidiaResp = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.NVIDIA_API_KEY}`,
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify({
+            model: targetSpec.id,
+            messages: buildOpenAiMessages(systemPrompt, body?.messages, targetSpec.supportsVision),
+            stream: true,
+            max_tokens: maxOutputTokens,
+            temperature: 0.6,
+          }),
+        });
+        if (nvidiaResp.ok && nvidiaResp.body) {
+          return streamOpenAiSse(nvidiaResp, origin, { "X-Liqueno-Model": targetSpec.id });
+        }
+        const errBody = await nvidiaResp.text().catch(() => "");
+        console.error("NVIDIA upstream error:", targetSpec.id, nvidiaResp.status, errBody.slice(0, 200));
+        if (!env.GEMINI_API_KEY) {
+          return jsonResponse(
+            {
+              error:
+                nvidiaResp.status === 429
+                  ? "NVIDIA Nemotron is busy right now. Please try again in a few seconds."
+                  : "NVIDIA Nemotron is unavailable right now. Please try again.",
+            },
+            nvidiaResp.status === 429 ? 429 : 502,
+            origin
+          );
+        }
+        fallbackHeader = "gemini";
+      } catch (err) {
+        console.error("NVIDIA upstream exception:", err instanceof Error ? err.message : "unknown");
+        if (!env.GEMINI_API_KEY) {
+          return jsonResponse({ error: "NVIDIA Nemotron is unavailable right now." }, 502, origin);
+        }
+        fallbackHeader = "gemini";
+      }
+    } else if (!env.GEMINI_API_KEY) {
+      return jsonResponse({ error: "NVIDIA Nemotron API key is not configured yet." }, 503, origin);
+    } else {
+      fallbackHeader = "gemini";
+    }
+  }
+
   const basePayload = {
-    system_instruction: systemParts.join(" "),
+    system_instruction: systemPrompt,
     input: built.items,
     stream: true,
     store: false,
@@ -357,6 +596,7 @@ async function handleChat(request, env, origin) {
 
   let upstream = null;
   let lastStatus = 502;
+  let chosenModel = "gemini-3.5-flash-lite";
 
   for (const payload of candidates) {
     try {
@@ -373,6 +613,7 @@ async function handleChat(request, env, origin) {
       );
       if (attempt.ok && attempt.body) {
         upstream = attempt;
+        chosenModel = payload.model;
         break;
       }
       lastStatus = attempt.status;
@@ -435,6 +676,9 @@ async function handleChat(request, env, origin) {
     }
   })();
 
+  const extraHeaders = { "X-Liqueno-Model": chosenModel };
+  if (fallbackHeader) extraHeaders["X-Liqueno-Fallback"] = fallbackHeader;
+
   return new Response(readable, {
     status: 200,
     headers: {
@@ -442,8 +686,180 @@ async function handleChat(request, env, origin) {
       ...corsHeaders(origin),
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
+      ...extraHeaders,
     },
   });
+}
+
+async function handleTts(request, env, origin) {
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    return jsonResponse({ error: "Origin not allowed." }, 403, origin);
+  }
+
+  if (!env.GEMINI_API_KEY && !env.ELEVENLABS_API_KEY) {
+    return jsonResponse({ error: "Neural voice service is temporarily unavailable." }, 503, origin);
+  }
+
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  const ipLimit = checkRateLimit(`tts:ip:${clientIp}`, TTS_RATE_LIMIT_MAX_PER_IP);
+  if (!ipLimit.allowed) {
+    return jsonResponse(
+      { error: "Too many voice requests. Please wait a moment." },
+      429,
+      origin,
+      { "Retry-After": String(ipLimit.retryAfterSec) }
+    );
+  }
+
+  const firebaseUser = await verifyFirebaseIdToken(
+    request.headers.get("Authorization"),
+    env.FIREBASE_API_KEY
+  );
+  if (!firebaseUser) {
+    return jsonResponse({ error: "Please sign in to use Liqueno voice." }, 401, origin);
+  }
+
+  const userLimit = checkRateLimit(
+    `tts:uid:${firebaseUser.localId || clientIp}`,
+    TTS_RATE_LIMIT_MAX_PER_USER
+  );
+  if (!userLimit.allowed) {
+    return jsonResponse(
+      { error: "Voice rate limit reached. Please wait a moment." },
+      429,
+      origin,
+      { "Retry-After": String(userLimit.retryAfterSec) }
+    );
+  }
+
+  const parsedBody = await readBoundedJson(request, MAX_TTS_REQUEST_BYTES);
+  if (parsedBody.error) {
+    return jsonResponse({ error: parsedBody.error }, parsedBody.status, origin);
+  }
+
+  const text = typeof parsedBody.data?.text === "string" ? parsedBody.data.text.trim().slice(0, MAX_TTS_CHARS) : "";
+  if (!text) {
+    return jsonResponse({ error: "Text cannot be empty." }, 400, origin);
+  }
+
+  const rawVoiceId = typeof parsedBody.data?.voiceId === "string" ? parsedBody.data.voiceId.toLowerCase() : "rachel";
+  const profile = Object.prototype.hasOwnProperty.call(VOICE_PROFILES, rawVoiceId)
+    ? VOICE_PROFILES[rawVoiceId]
+    : VOICE_PROFILES.rachel;
+  const rawLang =
+    typeof parsedBody.data?.language === "string"
+      ? parsedBody.data.language.toLowerCase().split("-")[0]
+      : "en";
+  const langName = LANGUAGE_NAMES[rawLang] || "English";
+
+  // 1. Real ElevenLabs API when ELEVENLABS_API_KEY secret is configured
+  if (env.ELEVENLABS_API_KEY) {
+    try {
+      const elModel = rawLang === "en" ? "eleven_flash_v2_5" : "eleven_multilingual_v2";
+      const elResp = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${profile.elevenLabsId}`,
+        {
+          method: "POST",
+          headers: {
+            "xi-api-key": env.ELEVENLABS_API_KEY,
+            "Content-Type": "application/json",
+            Accept: "audio/mpeg",
+          },
+          body: JSON.stringify({
+            text,
+            model_id: elModel,
+            voice_settings: {
+              stability: 0.5,
+              similarity_boost: 0.78,
+              style: 0.2,
+              use_speaker_boost: true,
+            },
+          }),
+        }
+      );
+      if (elResp.ok) {
+        const audioBuf = await elResp.arrayBuffer();
+        if (audioBuf.byteLength > 200) {
+          return new Response(audioBuf, {
+            status: 200,
+            headers: {
+              ...baseSecurityHeaders(),
+              ...corsHeaders(origin),
+              "Content-Type": "audio/mpeg",
+              "Cache-Control": "no-store",
+              "X-TTS-Provider": "elevenlabs",
+            },
+          });
+        }
+      } else {
+        console.error("ElevenLabs TTS error:", elResp.status);
+      }
+    } catch (err) {
+      console.error("ElevenLabs TTS exception:", err instanceof Error ? err.message : "unknown");
+    }
+  }
+
+  // 2. Gemini 3.8 Neural TTS (free/existing GEMINI_API_KEY — studio-quality 24 kHz WAV)
+  if (env.GEMINI_API_KEY) {
+    const ttsStyle =
+      rawLang !== "en" ? `${profile.style}, speaking natural ${langName}` : profile.style;
+    const ttsModels = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
+    for (const model of ttsModels) {
+      try {
+        const gResp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "x-goog-api-key": env.GEMINI_API_KEY,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: "user",
+                  parts: [{ text, speechMetadata: { style: ttsStyle } }],
+                },
+              ],
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: profile.geminiVoice },
+                  },
+                },
+              },
+            }),
+          }
+        );
+        if (!gResp.ok) {
+          const errText = await gResp.text().catch(() => "");
+          console.error("Gemini TTS error:", model, gResp.status, errText.slice(0, 200));
+          if (![429, 500, 503, 504].includes(gResp.status)) break;
+          continue;
+        }
+        const json = await gResp.json();
+        const inlineData = json?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (inlineData?.data) {
+          const audioBytes = base64ToUint8Array(inlineData.data);
+          return new Response(audioBytes, {
+            status: 200,
+            headers: {
+              ...baseSecurityHeaders(),
+              ...corsHeaders(origin),
+              "Content-Type": inlineData.mimeType || "audio/wav",
+              "Cache-Control": "no-store",
+              "X-TTS-Provider": "gemini-3.8-tts",
+            },
+          });
+        }
+      } catch (err) {
+        console.error("Gemini TTS exception:", model, err instanceof Error ? err.message : "unknown");
+      }
+    }
+  }
+
+  return jsonResponse({ error: "Unable to synthesize speech right now." }, 502, origin);
 }
 
 export default {
@@ -475,7 +891,19 @@ export default {
           },
         });
       }
-      return jsonResponse({ ok: true, service: "liqueno-chat-proxy" }, 200, origin);
+      return jsonResponse(
+        {
+          ok: true,
+          service: "liqueno-chat-proxy",
+          providers: {
+            gemini: Boolean(env.GEMINI_API_KEY),
+            nvidia: Boolean(env.NVIDIA_API_KEY),
+            elevenlabs: Boolean(env.ELEVENLABS_API_KEY),
+          },
+        },
+        200,
+        origin
+      );
     }
 
     if (url.pathname === "/api/chat") {
@@ -483,6 +911,13 @@ export default {
         return jsonResponse({ error: "Method Not Allowed" }, 405, origin);
       }
       return handleChat(request, env, origin);
+    }
+
+    if (url.pathname === "/api/tts") {
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "Method Not Allowed" }, 405, origin);
+      }
+      return handleTts(request, env, origin);
     }
 
     return jsonResponse({ error: "Not Found" }, 404, origin);

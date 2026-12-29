@@ -11,6 +11,7 @@ import { useChat } from "@/hooks/useChat";
 import { useAuth } from "@/hooks/useAuth";
 import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
 import { setStoredVoiceLanguage } from "@/lib/voiceConfig";
+import { unlockAudioPlayback } from "@/lib/ttsClient";
 import {
   CURRENT_TERMS_VERSION,
   getLocalTermsAccepted,
@@ -262,7 +263,10 @@ const Index = () => {
           setComposerMode("default");
         }}
         onCreateWithMode={handleCreateWithMode}
-        onOpenVoiceAssistant={() => setVoiceOpen(true)}
+        onOpenVoiceAssistant={() => {
+                  unlockAudioPlayback();
+                  setVoiceOpen(true);
+                }}
         onSendStarterPrompt={handleSendStarter}
         onRenameConversation={(id, topic) => void renameConversation(id, topic)}
         onDeleteConversation={(id) => void deleteConversation(id)}
@@ -356,7 +360,10 @@ const Index = () => {
               <WelcomeScreen
                 onSend={sendMessage}
                 disabled={isLoading}
-                onOpenVoiceAssistant={() => setVoiceOpen(true)}
+                onOpenVoiceAssistant={() => {
+                  unlockAudioPlayback();
+                  setVoiceOpen(true);
+                }}
                 activeMode={composerMode}
                 onModeChange={setComposerMode}
               />
@@ -412,7 +419,10 @@ const Index = () => {
                 disabled={isLoading}
                 activeMode={composerMode}
                 onModeChange={setComposerMode}
-                onOpenVoiceAssistant={() => setVoiceOpen(true)}
+                onOpenVoiceAssistant={() => {
+                  unlockAudioPlayback();
+                  setVoiceOpen(true);
+                }}
               />
             </div>
           </div>

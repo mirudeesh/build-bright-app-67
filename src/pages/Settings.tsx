@@ -5,20 +5,33 @@ import { useAuth } from "@/hooks/useAuth";
 import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, KeyRound } from "lucide-react";
+import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, Square, KeyRound, Cpu, Sparkles } from "lucide-react";
 import {
   DEFAULT_VOICE_LANGUAGE,
   DEVICE_VOICE_KEY,
   getStoredVoiceAutoDetect,
   getStoredVoiceLanguage,
   getStoredVoicePresetId,
-  getVoiceLanguageOption,
   setStoredVoiceAutoDetect,
   setStoredVoiceLanguage,
   setStoredVoicePresetId,
   VOICE_LANGUAGES,
   VOICE_PRESETS,
 } from "@/lib/voiceConfig";
+import {
+  AI_MODELS,
+  fetchProviderStatus,
+  getStoredModelId,
+  setStoredModelId,
+  type LiquenoModelId,
+  type ProviderStatus,
+} from "@/lib/modelConfig";
+import {
+  speakWithNeuralVoice,
+  stopAllSpeech,
+  unlockAudioPlayback,
+  type TtsPlaybackProvider,
+} from "@/lib/ttsClient";
 import { getStoredRecentsRagEnabled, setStoredRecentsRagEnabled } from "@/lib/recentsRag";
 import { HoldToDeleteButton } from "@/components/HoldToDeleteButton";
 import PasswordStrengthIndicator from "@/components/PasswordStrengthIndicator";
@@ -27,7 +40,7 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   Dialog,
@@ -58,6 +71,8 @@ const Settings = () => {
   const [emailNotifications, setEmailNotifications] = useState(true);
   const [chatSounds, setChatSounds] = useState(true);
   const [ragEnabled, setRagEnabled] = useState<boolean>(getStoredRecentsRagEnabled);
+  const [aiModel, setAiModel] = useState<LiquenoModelId>(getStoredModelId);
+  const [providers, setProviders] = useState<ProviderStatus | null>(null);
   const [language, setLanguage] = useState<string>(() => getStoredVoiceLanguage() || DEFAULT_VOICE_LANGUAGE);
   const [voicePreset, setVoicePreset] = useState<string>(getStoredVoicePresetId);
   const [deviceVoiceUri, setDeviceVoiceUri] = useState<string>(() => {
@@ -68,6 +83,8 @@ const Settings = () => {
     }
   });
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [isTestingVoice, setIsTestingVoice] = useState(false);
+  const [lastTtsProvider, setLastTtsProvider] = useState<TtsPlaybackProvider | null>(null);
   const [autoDetectVoice, setAutoDetectVoice] = useState<boolean>(getStoredVoiceAutoDetect);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -77,6 +94,17 @@ const Settings = () => {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetchProviderStatus().then((status) => {
+      if (active && status) setProviders(status);
+    });
+    return () => {
+      active = false;
+      stopAllSpeech();
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -92,52 +120,24 @@ const Settings = () => {
   }, []);
 
   const previewVoice = (presetId = voicePreset, langCode = language, overrideUri = deviceVoiceUri) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-      toast({ description: "Voice playback is not supported in this browser.", variant: "destructive" });
-      return;
-    }
     const preset = VOICE_PRESETS.find((p) => p.id === presetId) || VOICE_PRESETS[0];
-    const langOpt = getVoiceLanguageOption(langCode);
-    const target = langOpt.code.toLowerCase();
-
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(
-      `Hi! I'm ${preset.name}. I'll use this voice in Liqueno.`
-    );
-
-    let chosen: SpeechSynthesisVoice | undefined;
-    if (overrideUri && overrideUri !== "auto") {
-      chosen = voices.find((v) => v.voiceURI === overrideUri);
-    }
-    if (!chosen) {
-      const langVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(target));
-      for (const hint of preset.nameHints) {
-        const hit = langVoices.find((v) => v.name.toLowerCase().includes(hint));
-        if (hit) {
-          chosen = hit;
-          break;
-        }
-      }
-      if (!chosen) chosen = langVoices[0];
-    }
-    if (!chosen) {
-      for (const hint of preset.nameHints) {
-        const hit = voices.find((v) => v.name.toLowerCase().includes(hint));
-        if (hit) {
-          chosen = hit;
-          break;
-        }
-      }
-    }
-    if (chosen) {
-      utterance.voice = chosen;
-      utterance.lang = chosen.lang || langOpt.bcp47;
-    } else {
-      utterance.lang = langOpt.bcp47;
-    }
-    utterance.rate = preset.rate;
-    utterance.pitch = preset.pitch;
-    window.speechSynthesis.speak(utterance);
+    unlockAudioPlayback();
+    setIsTestingVoice(true);
+    void speakWithNeuralVoice({
+      text: `Hi! I'm ${preset.name}. I'll use this voice whenever I reply to you in Liqueno.`,
+      voiceId: preset.id,
+      language: langCode,
+      deviceVoiceUri: overrideUri,
+      onStart: (provider) => {
+        setLastTtsProvider(provider);
+        setIsTestingVoice(true);
+      },
+      onEnd: () => setIsTestingVoice(false),
+      onError: (msg) => {
+        setIsTestingVoice(false);
+        toast({ description: msg, variant: "destructive" });
+      },
+    });
   };
 
   useEffect(() => {
@@ -178,6 +178,7 @@ const Settings = () => {
     setStoredVoiceLanguage(language);
     setStoredVoicePresetId(voicePreset);
     setStoredVoiceAutoDetect(autoDetectVoice);
+    setStoredModelId(aiModel);
     try {
       await updateDoc(doc(db, "users_private", user.uid), {
         theme: validTheme,
@@ -355,11 +356,99 @@ const Settings = () => {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <Volume2 className="h-5 w-5" />
-              Voice &amp; Language
+              <Cpu className="h-5 w-5" />
+              AI Model
             </CardTitle>
             <CardDescription>
-              Default voice is English. Switch languages anytime or let Liqueno auto-detect and speak back in the same language you use.
+              Choose between Auto (Gemini) or NVIDIA Nemotron models. If an NVIDIA key isn&apos;t added yet, Liqueno automatically falls back to Gemini so chat keeps working.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="space-y-2">
+              <Label>Preferred chat model</Label>
+              <Select
+                value={aiModel}
+                onValueChange={(val) => {
+                  const id = val as LiquenoModelId;
+                  setAiModel(id);
+                  setStoredModelId(id);
+                  const chosen = AI_MODELS.find((m) => m.id === id);
+                  if (chosen) {
+                    toast({
+                      description:
+                        chosen.provider === "nvidia" && providers && !providers.nvidia
+                          ? `${chosen.shortName} selected (falls back to Gemini until NVIDIA_API_KEY is added).`
+                          : `Switched chat model to ${chosen.name}.`,
+                    });
+                  }
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectLabel>Default</SelectLabel>
+                    {AI_MODELS.filter((m) => m.provider === "gemini").map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.name} — {m.description}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel>NVIDIA Nemotron (NIM)</SelectLabel>
+                    {AI_MODELS.filter((m) => m.provider === "nvidia").map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.name} — {m.description}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              {providers && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span
+                    className={`text-[11px] px-2 py-0.5 rounded-full border ${
+                      providers.gemini
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "border-border bg-muted text-muted-foreground"
+                    }`}
+                  >
+                    Gemini: {providers.gemini ? "Active" : "Not set"}
+                  </span>
+                  <span
+                    className={`text-[11px] px-2 py-0.5 rounded-full border ${
+                      providers.nvidia
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    }`}
+                  >
+                    NVIDIA Nemotron: {providers.nvidia ? "Active" : "Add NVIDIA_API_KEY (fallback active)"}
+                  </span>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="flex items-center gap-2">
+                <Volume2 className="h-5 w-5" />
+                Voice &amp; Language
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300">
+                <Sparkles className="h-3 w-3" />
+                {providers?.elevenlabs
+                  ? "ElevenLabs HD Active"
+                  : lastTtsProvider === "browser"
+                    ? "Browser Voice Fallback"
+                    : "Neural Voices Active"}
+              </span>
+            </CardTitle>
+            <CardDescription>
+              Lifelike ElevenLabs-style neural voices work right out of the box (using Gemini 3.8 Neural TTS, or real ElevenLabs HD if ELEVENLABS_API_KEY is added).
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -396,10 +485,26 @@ const Settings = () => {
                   variant="ghost"
                   size="sm"
                   className="h-7 px-2 text-xs gap-1"
-                  onClick={() => previewVoice(voicePreset, language, deviceVoiceUri)}
+                  onClick={() => {
+                    if (isTestingVoice) {
+                      stopAllSpeech();
+                      setIsTestingVoice(false);
+                    } else {
+                      previewVoice(voicePreset, language, deviceVoiceUri);
+                    }
+                  }}
                 >
-                  <Play className="h-3 w-3" />
-                  Test voice
+                  {isTestingVoice ? (
+                    <>
+                      <Square className="h-3 w-3 fill-current" />
+                      Stop
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3 w-3" />
+                      Test voice
+                    </>
+                  )}
                 </Button>
               </div>
               <Select
@@ -419,12 +524,23 @@ const Settings = () => {
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
-                  {VOICE_PRESETS.map((preset) => (
-                    <SelectItem key={preset.id} value={preset.id}>
-                      {preset.name} — {preset.description}
-                    </SelectItem>
-                  ))}
+                <SelectContent className="max-h-72">
+                  <SelectGroup>
+                    <SelectLabel>Studio Neural (ElevenLabs-style)</SelectLabel>
+                    {VOICE_PRESETS.filter((p) => p.category === "elevenlabs-style").map((preset) => (
+                      <SelectItem key={preset.id} value={preset.id}>
+                        {preset.name} — {preset.description}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel>Classic Neural Voices</SelectLabel>
+                    {VOICE_PRESETS.filter((p) => p.category === "classic").map((preset) => (
+                      <SelectItem key={preset.id} value={preset.id}>
+                        {preset.name} — {preset.description}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">

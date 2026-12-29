@@ -39,6 +39,12 @@ import {
   VOICE_PRESETS,
   type VoicePresetMeta,
 } from "@/lib/voiceConfig";
+import {
+  speakWithNeuralVoice,
+  stopAllSpeech,
+  unlockAudioPlayback,
+  type TtsPlaybackProvider,
+} from "@/lib/ttsClient";
 
 export type VoicePreset = VoicePresetMeta;
 export { VOICE_PRESETS };
@@ -73,70 +79,6 @@ interface VoiceAssistantModalProps {
   isThinking: boolean;
 }
 
-function pickMatchingVoice(
-  voices: SpeechSynthesisVoice[],
-  preset: VoicePresetMeta,
-  overrideUri: string,
-  targetLangCode: string,
-  defaultLangCode: string
-): SpeechSynthesisVoice | null {
-  if (voices.length === 0) return null;
-
-  const target = targetLangCode.toLowerCase();
-  const isDefaultLang = target === defaultLangCode.toLowerCase();
-
-  // If speaking in a detected non-default language, pick a native TTS voice for THAT language first
-  if (!isDefaultLang) {
-    const exactLangVoice = voices.find((v) => v.lang.toLowerCase().startsWith(target));
-    if (exactLangVoice) return exactLangVoice;
-  }
-
-  // Respect explicit device voice override when matching the default language
-  if (overrideUri && overrideUri !== "auto") {
-    const exact = voices.find((v) => v.voiceURI === overrideUri);
-    if (exact && (isDefaultLang || exact.lang.toLowerCase().startsWith(target))) {
-      return exact;
-    }
-  }
-
-  // Try exact target language match + preset name hints
-  const langVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(target));
-  if (langVoices.length > 0) {
-    for (const hint of preset.nameHints) {
-      const match = langVoices.find((v) => v.name.toLowerCase().includes(hint));
-      if (match) return match;
-    }
-    return langVoices[0];
-  }
-
-  // Preset name hints fallback (primarily English presets)
-  for (const hint of preset.nameHints) {
-    const match = voices.find((v) => v.name.toLowerCase().includes(hint));
-    if (match) return match;
-  }
-
-  if (preset.langHint) {
-    const byLang = voices.find((v) =>
-      v.lang.toLowerCase().startsWith(preset.langHint!.toLowerCase())
-    );
-    if (byLang) return byLang;
-  }
-
-  const anyEnglish = voices.find((v) => v.lang.toLowerCase().startsWith("en"));
-  return anyEnglish || voices[0] || null;
-}
-
-function stripMarkdown(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, " code snippet ")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[#>*_~]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 const VoiceAssistantModal = ({
   open,
   onOpenChange,
@@ -159,7 +101,8 @@ const VoiceAssistantModal = ({
       return "auto";
     }
   });
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [activeEngine, setActiveEngine] = useState<TtsPlaybackProvider | null>(null);
+  const [isSynthesizing, setIsSynthesizing] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -186,24 +129,9 @@ const VoiceAssistantModal = ({
     [listeningLangCode]
   );
 
-  // Load available browser TTS voices
-  useEffect(() => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    const loadVoices = () => {
-      const list = window.speechSynthesis.getVoices();
-      if (list.length > 0) setVoices(list);
-    };
-    loadVoices();
-    window.speechSynthesis.onvoiceschanged = loadVoices;
-    return () => {
-      window.speechSynthesis.onvoiceschanged = null;
-    };
-  }, []);
-
   const stopSpeaking = useCallback(() => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    stopAllSpeech();
+    setIsSynthesizing(false);
     setIsSpeaking(false);
   }, []);
 
@@ -215,25 +143,13 @@ const VoiceAssistantModal = ({
       forcedLangCode?: string
     ) => {
       if ((muted && !force) || !text.trim()) return;
-      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-        if (force) {
-          toast({
-            description: "Voice playback is not supported in this browser.",
-            variant: "destructive",
-          });
-        }
-        return;
-      }
 
       const preset = presetOverride ?? activePreset;
-      const cleaned = stripMarkdown(text).slice(0, 600);
-      if (!cleaned) return;
-
       const fallbackLang = lastUserLangRef.current || defaultLangCode;
       const targetLangCode = forcedLangCode
         ? forcedLangCode
         : autoDetect
-          ? detectLanguageCode(cleaned, fallbackLang)
+          ? detectLanguageCode(text, fallbackLang)
           : defaultLangCode;
       const targetOption = getVoiceLanguageOption(targetLangCode);
 
@@ -241,31 +157,32 @@ const VoiceAssistantModal = ({
         setDetectedLangCode(targetOption.code);
       }
 
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(cleaned);
-      const chosenVoice = pickMatchingVoice(
-        voices,
-        preset,
+      if (force) unlockAudioPlayback();
+      setIsSynthesizing(true);
+      void speakWithNeuralVoice({
+        text,
+        voiceId: preset.id,
+        language: targetOption.code,
         deviceVoiceUri,
-        targetOption.code,
-        defaultLangCode
-      );
-      if (chosenVoice) {
-        utterance.voice = chosenVoice;
-        utterance.lang = chosenVoice.lang || targetOption.bcp47;
-      } else {
-        utterance.lang = targetOption.bcp47;
-      }
-      utterance.rate = preset.rate;
-      utterance.pitch = preset.pitch;
-
-      utterance.onstart = () => setIsSpeaking(true);
-      utterance.onend = () => setIsSpeaking(false);
-      utterance.onerror = () => setIsSpeaking(false);
-
-      window.speechSynthesis.speak(utterance);
+        onStart: (provider) => {
+          setIsSynthesizing(false);
+          setActiveEngine(provider);
+          setIsSpeaking(true);
+        },
+        onEnd: () => {
+          setIsSynthesizing(false);
+          setIsSpeaking(false);
+        },
+        onError: (msg) => {
+          setIsSynthesizing(false);
+          setIsSpeaking(false);
+          if (force) {
+            toast({ description: msg, variant: "destructive" });
+          }
+        },
+      });
     },
-    [activePreset, autoDetect, defaultLangCode, deviceVoiceUri, muted, toast, voices]
+    [activePreset, autoDetect, defaultLangCode, deviceVoiceUri, muted, toast]
   );
 
   const stopListening = useCallback(() => {
@@ -304,6 +221,7 @@ const VoiceAssistantModal = ({
 
       stopSpeaking();
       stopListening();
+      unlockAudioPlayback();
       finalTranscriptRef.current = "";
       setTranscript("");
 
@@ -416,14 +334,22 @@ const VoiceAssistantModal = ({
   const detectedOption = detectedLangCode ? getVoiceLanguageOption(detectedLangCode) : null;
 
   const statusLabel = isSpeaking
-    ? `${activePreset.name} is speaking${detectedOption ? ` (${detectedOption.label})` : ""}...`
-    : isThinking
-      ? "Thinking..."
-      : isListening
-        ? `Listening (${activeListeningLang.label}${autoDetect ? " · Auto-detect" : ""})...`
-        : speechSupported
-          ? "Tap the mic to speak"
-          : "Speech input unavailable in this browser";
+    ? `${activePreset.name} is speaking${detectedOption ? ` (${detectedOption.label})` : ""}${
+        activeEngine === "elevenlabs"
+          ? " · ElevenLabs"
+          : activeEngine === "gemini-3.8-tts"
+            ? " · Neural Voice"
+            : ""
+      }...`
+    : isSynthesizing
+      ? `Preparing ${activePreset.name}'s voice...`
+      : isThinking
+        ? "Thinking..."
+        : isListening
+          ? `Listening (${activeListeningLang.label}${autoDetect ? " · Auto-detect" : ""})...`
+          : speechSupported
+            ? "Tap the mic to speak"
+            : "Speech input unavailable in this browser";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

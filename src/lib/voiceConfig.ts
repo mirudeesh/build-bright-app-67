@@ -26,86 +26,163 @@ export const VOICE_LANGUAGE_KEY = "liqueno_voice_language";
 export const VOICE_AUTO_DETECT_KEY = "liqueno_voice_auto_detect";
 
 export const DEFAULT_VOICE_LANGUAGE = "en";
-export const DEFAULT_VOICE_PRESET_ID = "nova";
+export const DEFAULT_VOICE_PRESET_ID = "rachel";
 
 export interface VoicePresetMeta {
   id: string;
   name: string;
   description: string;
+  category: "elevenlabs-style" | "classic";
+  badge: string;
   accent: string;
   rate: number;
   pitch: number;
   langHint?: string;
   preferFemale?: boolean;
   nameHints: string[];
+  neuralStyle: string;
 }
 
 export const VOICE_PRESETS: VoicePresetMeta[] = [
   {
-    id: "nova",
-    name: "Nova",
-    description: "Warm & natural (English)",
-    accent: "from-cyan-400 to-blue-600",
-    rate: 1.0,
+    id: "rachel",
+    name: "Rachel",
+    description: "Calm, warm studio narrator · Expressive English",
+    category: "elevenlabs-style",
+    badge: "Studio Neural",
+    accent: "from-violet-500 to-indigo-600",
+    rate: 0.98,
+    pitch: 1.02,
+    langHint: "en-US",
+    preferFemale: true,
+    nameHints: ["samantha", "aria", "jenny", "ava", "google us english", "natural", "female"],
+    neuralStyle: "calm, warm, natural studio narrator, conversational and clear",
+  },
+  {
+    id: "adam",
+    name: "Adam",
+    description: "Deep, resonant & cinematic · Documentary male",
+    category: "elevenlabs-style",
+    badge: "Studio Neural",
+    accent: "from-slate-600 to-indigo-800",
+    rate: 0.93,
+    pitch: 0.84,
+    langHint: "en-US",
+    preferFemale: false,
+    nameHints: ["daniel", "guy", "andrew", "george", "google uk english male", "david", "male"],
+    neuralStyle: "deep, resonant, composed, cinematic male narrator",
+  },
+  {
+    id: "bella",
+    name: "Bella",
+    description: "Soft, engaging storyteller · Lifelike female",
+    category: "elevenlabs-style",
+    badge: "Studio Neural",
+    accent: "from-rose-400 to-violet-600",
+    rate: 0.99,
     pitch: 1.08,
     langHint: "en-US",
     preferFemale: true,
+    nameHints: ["emma", "jenny", "aria", "serena", "kate", "google us english", "female"],
+    neuralStyle: "soft, warm, expressive, friendly storyteller",
+  },
+  {
+    id: "josh",
+    name: "Josh",
+    description: "Crisp, confident & energetic · Conversational male",
+    category: "elevenlabs-style",
+    badge: "Studio Neural",
+    accent: "from-blue-500 to-cyan-600",
+    rate: 1.04,
+    pitch: 0.95,
+    langHint: "en-US",
+    preferFemale: false,
+    nameHints: ["christopher", "ryan", "mark", "alex", "guy", "male"],
+    neuralStyle: "crisp, confident, upbeat, conversational young male",
+  },
+  {
+    id: "nova",
+    name: "Nova",
+    description: "Warm & natural assistant (English)",
+    category: "classic",
+    badge: "Neural",
+    accent: "from-cyan-400 to-blue-600",
+    rate: 1.0,
+    pitch: 1.06,
+    langHint: "en-US",
+    preferFemale: true,
     nameHints: ["google us english", "samantha", "aria", "jenny", "zira", "natural", "female"],
+    neuralStyle: "warm, natural, friendly, conversational assistant",
   },
   {
     id: "orion",
     name: "Orion",
     description: "Deep & calm (English UK)",
+    category: "classic",
+    badge: "Neural",
     accent: "from-indigo-400 to-blue-700",
     rate: 0.94,
     pitch: 0.86,
     langHint: "en-GB",
     preferFemale: false,
     nameHints: ["google uk english male", "daniel", "david", "guy", "george", "male"],
+    neuralStyle: "deep, calm, poised British-accented male",
   },
   {
     id: "aria",
     name: "Aria",
     description: "Bright & expressive (English)",
+    category: "classic",
+    badge: "Neural",
     accent: "from-sky-400 to-violet-500",
-    rate: 1.06,
-    pitch: 1.16,
+    rate: 1.05,
+    pitch: 1.12,
     langHint: "en-US",
     preferFemale: true,
     nameHints: ["aria", "jenny", "ava", "emma", "siri", "google us english"],
+    neuralStyle: "bright, lively, expressive female assistant",
   },
   {
     id: "atlas",
     name: "Atlas",
     description: "Clear & steady (English)",
+    category: "classic",
+    badge: "Neural",
     accent: "from-blue-500 to-slate-700",
     rate: 0.98,
     pitch: 0.92,
     langHint: "en-US",
     preferFemale: false,
     nameHints: ["guy", "mark", "alex", "andrew", "ryan", "christopher"],
+    neuralStyle: "clear, steady, articulate, trustworthy male",
   },
   {
     id: "kavya",
     name: "Kavya",
-    description: "Indian English · Friendly",
+    description: "Indian English · Warm & friendly",
+    category: "classic",
+    badge: "Neural · IN",
     accent: "from-teal-400 to-blue-600",
     rate: 0.98,
-    pitch: 1.05,
+    pitch: 1.04,
     langHint: "en-IN",
     preferFemale: true,
     nameHints: ["heera", "neerja", "rishi", "india", "en-in", "hindi"],
+    neuralStyle: "warm, friendly, natural Indian English female",
   },
   {
     id: "sage",
     name: "Sage",
     description: "Thoughtful & measured (UK)",
+    category: "classic",
+    badge: "Neural · UK",
     accent: "from-emerald-400 to-cyan-600",
-    rate: 0.88,
+    rate: 0.9,
     pitch: 0.96,
     langHint: "en-GB",
     preferFemale: true,
     nameHints: ["google uk english female", "libby", "serena", "kate", "sonia"],
+    neuralStyle: "thoughtful, gentle, measured, calm narrator",
   },
 ];
 
