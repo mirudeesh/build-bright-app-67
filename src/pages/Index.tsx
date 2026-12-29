@@ -7,6 +7,7 @@ import WelcomeScreen from "@/components/WelcomeScreen";
 import VoiceAssistantModal from "@/components/VoiceAssistantModal";
 import LiquenoSidebar from "@/components/LiquenoSidebar";
 import TermsGate from "@/components/TermsGate";
+import ChatModelPicker from "@/components/ChatModelPicker";
 import { useChat } from "@/hooks/useChat";
 import { useAuth } from "@/hooks/useAuth";
 import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
@@ -313,6 +314,7 @@ const Index = () => {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <ChatModelPicker onManageModels={() => navigate("/settings")} />
               {messages.length > 0 && (
                 <Button
                   variant="ghost"

@@ -17,6 +17,8 @@ export interface LiquenoModelOption {
 }
 
 export const AI_MODEL_KEY = "liqueno_ai_model";
+export const ENABLED_MODELS_KEY = "liqueno_enabled_models";
+export const MODELS_CHANGED_EVENT = "liqueno:models-changed";
 export const DEFAULT_AI_MODEL_ID: LiquenoModelId = "auto";
 
 export const AI_MODELS: LiquenoModelOption[] = [
@@ -68,30 +70,80 @@ export const AI_MODELS: LiquenoModelOption[] = [
   },
 ];
 
+const ALL_MODEL_IDS: LiquenoModelId[] = AI_MODELS.map((m) => m.id);
+
+function emitModelsChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(MODELS_CHANGED_EVENT));
+  }
+}
+
 export function getModelOption(id?: string | null): LiquenoModelOption {
   return AI_MODELS.find((m) => m.id === id) || AI_MODELS[0];
 }
 
+export function getStoredEnabledModelIds(): LiquenoModelId[] {
+  try {
+    const raw = localStorage.getItem(ENABLED_MODELS_KEY);
+    if (!raw) return [...ALL_MODEL_IDS];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...ALL_MODEL_IDS];
+    const valid = parsed.filter(
+      (id): id is LiquenoModelId =>
+        typeof id === "string" && AI_MODELS.some((m) => m.id === id)
+    );
+    const deduped = Array.from(new Set(valid));
+    return deduped.length > 0 ? deduped : [DEFAULT_AI_MODEL_ID];
+  } catch {
+    return [...ALL_MODEL_IDS];
+  }
+}
+
+export function getEnabledModels(): LiquenoModelOption[] {
+  const enabledSet = new Set(getStoredEnabledModelIds());
+  return AI_MODELS.filter((m) => enabledSet.has(m.id));
+}
+
 export function getStoredModelId(): LiquenoModelId {
+  const enabled = getStoredEnabledModelIds();
   try {
     const raw = localStorage.getItem(AI_MODEL_KEY);
-    if (raw && AI_MODELS.some((m) => m.id === raw)) {
+    if (raw && enabled.includes(raw as LiquenoModelId)) {
       return raw as LiquenoModelId;
     }
   } catch {
     // Ignore storage errors
   }
-  return DEFAULT_AI_MODEL_ID;
+  return enabled[0] || DEFAULT_AI_MODEL_ID;
 }
 
 export function setStoredModelId(id: LiquenoModelId) {
   try {
     if (AI_MODELS.some((m) => m.id === id)) {
       localStorage.setItem(AI_MODEL_KEY, id);
+      emitModelsChanged();
     }
   } catch {
     // Ignore storage errors
   }
+}
+
+export function setStoredEnabledModelIds(ids: LiquenoModelId[]): LiquenoModelId[] {
+  const valid = Array.from(
+    new Set(ids.filter((id) => AI_MODELS.some((m) => m.id === id)))
+  );
+  const next = valid.length > 0 ? valid : [DEFAULT_AI_MODEL_ID];
+  try {
+    localStorage.setItem(ENABLED_MODELS_KEY, JSON.stringify(next));
+    const current = localStorage.getItem(AI_MODEL_KEY);
+    if (!current || !next.includes(current as LiquenoModelId)) {
+      localStorage.setItem(AI_MODEL_KEY, next[0]);
+    }
+    emitModelsChanged();
+  } catch {
+    // Ignore storage errors
+  }
+  return next;
 }
 
 export function getChatEndpoint(): string {
