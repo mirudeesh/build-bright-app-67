@@ -20,12 +20,27 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useVoiceRecording } from "@/hooks/useVoiceRecording";
 import { useToast } from "@/hooks/use-toast";
 import { validateImageFile } from "@/lib/imageValidation";
 import { getStoredVoiceLanguage, getVoiceLanguageOption } from "@/lib/voiceConfig";
 import { unlockAudioPlayback } from "@/lib/ttsClient";
-import { MIC_BLOCKED_HINT, requestMicrophonePermission } from "@/lib/microphone";
+import {
+  getMicrophonePermissionState,
+  MIC_BLOCKED_HINT,
+  MIC_DEVICE_HINT,
+  requestMicrophonePermission,
+  subscribeToMicrophonePermission,
+  type MicPermissionState,
+} from "@/lib/microphone";
 
 export type ComposerMode = "default" | "think" | "image" | "write" | "search";
 
@@ -103,6 +118,8 @@ const ChatInput = ({
   const [thinkEnabled, setThinkEnabled] = useState(false);
   const [internalMode, setInternalMode] = useState<ComposerMode>("default");
   const [isListening, setIsListening] = useState(false);
+  const [micDialogOpen, setMicDialogOpen] = useState(false);
+  const [micPermission, setMicPermission] = useState<MicPermissionState>("prompt");
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const usedVoiceInputRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -110,6 +127,13 @@ const ChatInput = ({
   const inputRef = externalInputRef ?? fallbackInputRef;
   const { isRecording, audioBlob, toggleRecording, clearRecording } = useVoiceRecording();
   const { toast } = useToast();
+
+  useEffect(() => {
+    if (!micDialogOpen) return undefined;
+    return subscribeToMicrophonePermission((state) => {
+      setMicPermission(state);
+    });
+  }, [micDialogOpen]);
 
   const currentMode = controlledMode ?? internalMode;
   const setMode = (next: ComposerMode) => {
@@ -169,38 +193,29 @@ const ChatInput = ({
     }
   };
 
-  const handleVoiceToggle = async () => {
-    if (disabled) return;
-    unlockAudioPlayback();
-
+  const startInlineRecognition = async () => {
     const SpeechCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechCtor) {
-      // Fallback to MediaRecorder if Web Speech API is unavailable
       toggleRecording();
       return;
     }
 
-    if (isListening) {
-      recognitionRef.current?.stop();
-      setIsListening(false);
+    const perm = await requestMicrophonePermission();
+    setMicPermission(perm);
+    if (perm === "denied" || perm === "busy") {
+      setMicDialogOpen(true);
       return;
     }
-
-    const micPerm = await requestMicrophonePermission();
-    if (micPerm === "denied") {
-      toast({
-        description: `Microphone permission blocked. ${MIC_BLOCKED_HINT}`,
-        variant: "destructive",
-      });
-      return;
-    }
-    if (micPerm === "unavailable") {
+    if (perm === "unavailable") {
+      setMicDialogOpen(false);
       toast({
         description: "No microphone detected on this device.",
         variant: "destructive",
       });
       return;
     }
+
+    setMicDialogOpen(false);
 
     try {
       const recognition = new SpeechCtor();
@@ -227,10 +242,8 @@ const ChatInput = ({
       recognition.onerror = (event) => {
         setIsListening(false);
         if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-          toast({
-            description: `Microphone permission blocked. ${MIC_BLOCKED_HINT}`,
-            variant: "destructive",
-          });
+          setMicPermission("denied");
+          setMicDialogOpen(true);
         } else if (event.error !== "no-speech" && event.error !== "aborted") {
           toast({
             description: "Microphone access failed. Check browser permissions.",
@@ -251,6 +264,33 @@ const ChatInput = ({
       setIsListening(false);
       toggleRecording();
     }
+  };
+
+  const handleVoiceToggle = async () => {
+    if (disabled) return;
+    unlockAudioPlayback();
+
+    const SpeechCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechCtor) {
+      // Fallback to MediaRecorder if Web Speech API is unavailable
+      toggleRecording();
+      return;
+    }
+
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
+
+    const currentState = await getMicrophonePermissionState();
+    setMicPermission(currentState);
+    if (currentState !== "granted") {
+      setMicDialogOpen(true);
+      return;
+    }
+
+    await startInlineRecognition();
   };
 
   const formatPromptWithMode = (rawText: string) => {
@@ -492,6 +532,58 @@ const ChatInput = ({
           )}
         </Button>
       </div>
+
+      <Dialog open={micDialogOpen} onOpenChange={setMicDialogOpen}>
+        <DialogContent className="w-[calc(100%-1.5rem)] max-w-sm rounded-2xl border-border bg-card p-5">
+          <DialogHeader className="text-left space-y-1.5">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Mic className="h-4.5 w-4.5 text-blue-500 shrink-0" />
+              {micPermission === "granted"
+                ? "Microphone is ready"
+                : micPermission === "denied"
+                  ? "Turn on microphone in browser"
+                  : micPermission === "busy"
+                    ? "Microphone is busy"
+                    : "Turn on microphone to talk?"}
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed">
+              {micPermission === "granted"
+                ? "Microphone access is allowed. Tap below to start speaking your question."
+                : micPermission === "denied"
+                  ? `1. ${MIC_BLOCKED_HINT} 2. ${MIC_DEVICE_HINT}`
+                  : micPermission === "busy"
+                    ? "Another app is using your microphone right now. Close it and tap Retry."
+                    : "Allow Liqueno to use your microphone so you can ask questions by voice and hear replies aloud."}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex-row justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="rounded-full"
+              onClick={() => setMicDialogOpen(false)}
+            >
+              Not now
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="rounded-full gap-1.5 bg-blue-600 hover:bg-blue-700 text-white"
+              onClick={() => void startInlineRecognition()}
+            >
+              <Mic className="h-3.5 w-3.5" />
+              {micPermission === "granted"
+                ? "Start Talking"
+                : micPermission === "denied"
+                  ? "I allowed it — Try again"
+                  : micPermission === "busy"
+                    ? "Retry"
+                    : "Allow & Talk"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

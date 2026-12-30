@@ -48,7 +48,9 @@ import {
 import {
   getMicrophonePermissionState,
   MIC_BLOCKED_HINT,
+  MIC_DEVICE_HINT,
   requestMicrophonePermission,
+  subscribeToMicrophonePermission,
   type MicPermissionState,
 } from "@/lib/microphone";
 
@@ -249,7 +251,7 @@ const VoiceAssistantModal = ({
       if (!skipPermissionPrompt) {
         const perm = await requestMicrophonePermission();
         setMicPermission(perm);
-        if (perm === "denied") {
+        if (perm === "denied" || perm === "busy") {
           return;
         }
         if (perm === "unavailable") {
@@ -320,7 +322,7 @@ const VoiceAssistantModal = ({
     [assistantMessageCount, autoDetect, defaultLangCode, listeningLangCode, onSendTranscript, stopListening, stopSpeaking, toast]
   );
 
-  // Sync latest Settings preferences and check mic state whenever modal opens
+  // Sync latest Settings preferences and watch mic permission live whenever modal opens
   useEffect(() => {
     if (open) {
       const storedLang = getStoredVoiceLanguage();
@@ -347,17 +349,25 @@ const VoiceAssistantModal = ({
       setAutoplayBlockedText(null);
 
       let cancelled = false;
+      let autoStarted = false;
       void getMicrophonePermissionState().then((state) => {
         if (cancelled) return;
         setMicPermission(state);
-        // Only auto-start when already granted; otherwise wait for user tap so browser prompts cleanly
-        if (state === "granted") {
+        // Only auto-start when already granted; otherwise show the in-site Allow prompt
+        if (state === "granted" && !autoStarted) {
+          autoStarted = true;
           void startListening(storedLang, true);
         }
       });
 
+      const unsubscribe = subscribeToMicrophonePermission((state) => {
+        if (cancelled) return;
+        setMicPermission(state);
+      });
+
       return () => {
         cancelled = true;
+        unsubscribe();
       };
     }
     stopListening();
@@ -416,10 +426,12 @@ const VoiceAssistantModal = ({
           : !speechSupported
             ? "Speech input unavailable in this browser"
             : micPermission === "denied"
-              ? "Microphone access blocked"
-              : micPermission === "prompt"
-                ? "Tap below to allow microphone & talk"
-                : "Tap the mic to speak";
+              ? "Enable microphone in browser settings"
+              : micPermission === "busy"
+                ? "Microphone is in use by another app"
+                : micPermission === "prompt"
+                  ? "Allow microphone to start talking"
+                  : "Tap the mic to speak";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -464,15 +476,70 @@ const VoiceAssistantModal = ({
             </span>
           </button>
 
+          {micPermission === "prompt" && !isListening && !isSpeaking && !isThinking && speechSupported && (
+            <div className="w-full rounded-xl border border-blue-500/35 bg-blue-500/10 px-3.5 py-3 text-center space-y-2.5">
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  Turn on microphone to talk?
+                </p>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Allow Liqueno to use your microphone so you can speak with Voice Assistant and hear replies aloud.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 px-3 text-xs rounded-full"
+                  onClick={() => onOpenChange(false)}
+                >
+                  Not now
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 px-4 text-xs rounded-full gap-1.5 bg-blue-600 hover:bg-blue-700 text-white"
+                  onClick={() => void startListening()}
+                >
+                  <Mic className="h-3.5 w-3.5" />
+                  Allow &amp; Talk
+                </Button>
+              </div>
+            </div>
+          )}
+
           {micPermission === "denied" && (
-            <div className="w-full rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-center space-y-2">
-              <p className="text-xs text-destructive leading-relaxed">
-                <strong>Microphone blocked.</strong> {MIC_BLOCKED_HINT}
+            <div className="w-full rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-3 text-center space-y-2">
+              <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+                Microphone is currently turned off in your browser
+              </p>
+              <p className="text-xs text-amber-900/90 dark:text-amber-100/85 leading-relaxed">
+                1. {MIC_BLOCKED_HINT}
+                <br />
+                2. {MIC_DEVICE_HINT}
               </p>
               <Button
                 type="button"
                 size="sm"
-                variant="destructive"
+                className="h-8 px-3.5 text-xs rounded-full gap-1.5 bg-blue-600 hover:bg-blue-700 text-white"
+                onClick={() => void startListening()}
+              >
+                <Mic className="h-3.5 w-3.5" />
+                I allowed it — Try again
+              </Button>
+            </div>
+          )}
+
+          {micPermission === "busy" && (
+            <div className="w-full rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-center space-y-2">
+              <p className="text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                Microphone is being used by another app right now. Close it and tap Retry.
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
                 className="h-7 px-3 text-xs rounded-full gap-1.5"
                 onClick={() => void startListening()}
               >
@@ -480,18 +547,6 @@ const VoiceAssistantModal = ({
                 Retry Mic
               </Button>
             </div>
-          )}
-
-          {micPermission === "prompt" && !isListening && !isSpeaking && !isThinking && speechSupported && (
-            <Button
-              type="button"
-              size="sm"
-              className="rounded-full gap-1.5 bg-blue-600 hover:bg-blue-700 text-white"
-              onClick={() => void startListening()}
-            >
-              <Mic className="h-3.5 w-3.5" />
-              Allow Microphone &amp; Talk
-            </Button>
           )}
 
           {/* Compact spoken language + auto-detect indicator */}

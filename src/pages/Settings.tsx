@@ -39,7 +39,9 @@ import {
 import {
   getMicrophonePermissionState,
   MIC_BLOCKED_HINT,
+  MIC_DEVICE_HINT,
   requestMicrophonePermission,
+  subscribeToMicrophonePermission,
   type MicPermissionState,
 } from "@/lib/microphone";
 import { getStoredRecentsRagEnabled, setStoredRecentsRagEnabled } from "@/lib/recentsRag";
@@ -117,8 +119,12 @@ const Settings = () => {
     void getMicrophonePermissionState().then((state) => {
       if (active) setMicPermission(state);
     });
+    const unsubscribeMic = subscribeToMicrophonePermission((state) => {
+      if (active) setMicPermission(state);
+    });
     return () => {
       active = false;
+      unsubscribeMic();
       stopAllSpeech();
     };
   }, []);
@@ -814,8 +820,10 @@ const Settings = () => {
                   {micPermission === "granted"
                     ? "Allowed — ready for Voice Assistant and voice input."
                     : micPermission === "denied"
-                      ? `Blocked. ${MIC_BLOCKED_HINT}`
-                      : "Allow microphone access so you can talk to Liqueno on web and mobile app."}
+                      ? `${MIC_BLOCKED_HINT} ${MIC_DEVICE_HINT}`
+                      : micPermission === "busy"
+                        ? "Microphone is currently being used by another app."
+                        : "Allow microphone access so you can talk to Liqueno on web and mobile app."}
                 </p>
               </div>
               <Button
@@ -830,7 +838,12 @@ const Settings = () => {
                       toast({ description: "Microphone enabled! You can talk to Liqueno now." });
                     } else if (state === "denied") {
                       toast({
-                        description: `Microphone blocked. ${MIC_BLOCKED_HINT}`,
+                        description: `${MIC_BLOCKED_HINT} ${MIC_DEVICE_HINT}`,
+                        variant: "destructive",
+                      });
+                    } else if (state === "busy") {
+                      toast({
+                        description: "Microphone is being used by another app. Close it and retry.",
                         variant: "destructive",
                       });
                     } else {
