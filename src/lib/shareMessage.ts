@@ -2,6 +2,7 @@ import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 
 const MAX_SHARED_CONTENT_CHARS = 32000;
+const MAX_SHARED_PROMPT_CHARS = 8000;
 const SHARE_ID_REGEX = /^[A-Za-z0-9_-]{16,64}$/;
 
 export const POST_AUTH_NEXT_KEY = "liqueno_post_auth_next";
@@ -64,15 +65,20 @@ function generateShareId(): string {
 export interface SharedMessageDoc {
   id: string;
   createdBy: string;
+  prompt?: string;
   content: string;
   createdAt?: unknown;
 }
 
 /**
- * Stores ONLY this single assistant message in Firestore (`shared_messages/{shareId}`)
- * and returns its shareable URL (`/shared/{shareId}`). Never includes other messages.
+ * Stores ONLY the user prompt (optional) and this single assistant reply in Firestore
+ * (`shared_messages/{shareId}`) and returns its shareable URL (`/shared/{shareId}`).
+ * Never includes any other messages from the conversation.
  */
-export async function createSharedMessageUrl(content: string): Promise<string> {
+export async function createSharedMessageUrl(
+  content: string,
+  prompt?: string
+): Promise<string> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
     throw new Error("Please sign in to share a message.");
@@ -83,13 +89,28 @@ export async function createSharedMessageUrl(content: string): Promise<string> {
     throw new Error("Nothing to share.");
   }
 
+  const trimmedPrompt = typeof prompt === "string"
+    ? prompt.trim().slice(0, MAX_SHARED_PROMPT_CHARS)
+    : "";
+
   const shareId = generateShareId();
-  await setDoc(doc(db, "shared_messages", shareId), {
+  const payload: {
+    id: string;
+    createdBy: string;
+    content: string;
+    prompt?: string;
+    createdAt: ReturnType<typeof serverTimestamp>;
+  } = {
     id: shareId,
     createdBy: currentUser.uid,
     content: trimmed,
     createdAt: serverTimestamp(),
-  });
+  };
+  if (trimmedPrompt) {
+    payload.prompt = trimmedPrompt;
+  }
+
+  await setDoc(doc(db, "shared_messages", shareId), payload);
 
   const origin =
     typeof window !== "undefined" && window.location?.origin
@@ -107,6 +128,7 @@ export async function fetchSharedMessage(shareId: string): Promise<SharedMessage
   return {
     id: String(data.id || shareId),
     createdBy: String(data.createdBy || ""),
+    prompt: typeof data.prompt === "string" && data.prompt.trim() ? data.prompt : undefined,
     content: data.content,
     createdAt: data.createdAt,
   };

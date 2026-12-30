@@ -34,6 +34,7 @@ rules_version = '2';
 // - Collection shared_messages (ID: unguessable shareId, size 16..64) -> fields:
 //   - id: string (required, immutable, == shareId, size 16..64)
 //   - createdBy: string (required, immutable, == request.auth.uid, size 1..128)
+//   - prompt: string (optional, immutable, size <= 8000) — user prompt for this reply
 //   - content: string (required, immutable, size 1..32000) — single shared assistant message only
 //   - createdAt: timestamp (required, immutable, == request.time on create)
 //
@@ -195,10 +196,11 @@ service cloud.firestore {
 
     function isValidSharedMessage(data, shareId) {
       return hasRequiredFields(['id', 'createdBy', 'content', 'createdAt'])
-        && hasOnlyAllowedFields(['id', 'createdBy', 'content', 'createdAt'])
+        && hasOnlyAllowedFields(['id', 'createdBy', 'prompt', 'content', 'createdAt'])
         && data.id is string && data.id == shareId && data.id.size() >= 16 && data.id.size() <= 64
         && data.id.matches("^[A-Za-z0-9_-]+$")
         && data.createdBy is string && data.createdBy == request.auth.uid && data.createdBy.size() > 0 && data.createdBy.size() <= 128
+        && (!('prompt' in data) || (data.prompt is string && data.prompt.size() <= 8000))
         && data.content is string && data.content.size() > 0 && data.content.size() <= 32000
         && data.createdAt is timestamp;
     }

@@ -371,16 +371,32 @@ const Index = () => {
               />
             ) : (
               <div className="space-y-4">
-                {messages.map((message, index) => (
-                  <ChatMessage
-                    key={index}
-                    role={message.role}
-                    content={message.content}
-                    userAvatarUrl={avatarSrc}
-                    userName={displayName}
-                    highlightsEnabled={false}
-                  />
-                ))}
+                {messages.map((message, index) => {
+                  let promptText: string | undefined;
+                  if (message.role === "assistant" && index > 0) {
+                    const prev = messages[index - 1];
+                    if (prev?.role === "user") {
+                      promptText =
+                        typeof prev.content === "string"
+                          ? prev.content
+                          : prev.content
+                              .filter((p) => p.type === "text" && p.text)
+                              .map((p) => p.text || "")
+                              .join(" ");
+                    }
+                  }
+                  return (
+                    <ChatMessage
+                      key={index}
+                      role={message.role}
+                      content={message.content}
+                      promptText={promptText}
+                      userAvatarUrl={avatarSrc}
+                      userName={displayName}
+                      highlightsEnabled={false}
+                    />
+                  );
+                })}
                   {isLoading && (
                     <div className="flex gap-3 justify-start">
                       <img

@@ -16,6 +16,7 @@ import { createSharedMessageUrl } from "@/lib/shareMessage";
 interface ChatMessageProps {
   role: "user" | "assistant";
   content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
+  promptText?: string;
   userAvatarUrl?: string | null;
   userName?: string | null;
   highlightKeywords?: string[];
@@ -70,6 +71,7 @@ function highlightInlineText(
 const ChatMessage = ({
   role,
   content,
+  promptText,
   userAvatarUrl,
   userName,
   highlightKeywords = [],
@@ -82,7 +84,7 @@ const ChatMessage = ({
   const [speaking, setSpeaking] = useState(false);
   const [feedback, setFeedback] = useState<"up" | "down" | null>(null);
   const [sharing, setSharing] = useState(false);
-  const [sharedUrl, setSharedUrl] = useState<string | null>(null);
+  const [sharedEntry, setSharedEntry] = useState<{ key: string; url: string } | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const highlightRegex = useMemo(() => {
@@ -155,10 +157,14 @@ const ChatMessage = ({
     const textContent = getPlainText().trim();
     if (!textContent || sharing) return;
 
+    const cleanPrompt = (promptText || "").trim();
+    const cacheKey = `${cleanPrompt}\u0000${textContent}`;
+    const cachedUrl = sharedEntry?.key === cacheKey ? sharedEntry.url : null;
+
     setSharing(true);
     try {
-      const url = sharedUrl || (await createSharedMessageUrl(textContent));
-      setSharedUrl(url);
+      const url = cachedUrl || (await createSharedMessageUrl(textContent, cleanPrompt));
+      setSharedEntry({ key: cacheKey, url });
 
       if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
         await navigator.share({
@@ -168,13 +174,21 @@ const ChatMessage = ({
         return;
       }
       await navigator.clipboard.writeText(url);
-      toast({ description: "Share link copied — recipients sign in to view only this message." });
+      toast({
+        description: cleanPrompt
+          ? "Share link copied — recipients sign in to view this prompt and reply."
+          : "Share link copied — recipients sign in to view only this message.",
+      });
     } catch (err) {
       if ((err as { name?: string })?.name === "AbortError") return;
-      if (sharedUrl) {
+      if (cachedUrl) {
         try {
-          await navigator.clipboard.writeText(sharedUrl);
-          toast({ description: "Share link copied — recipients sign in to view only this message." });
+          await navigator.clipboard.writeText(cachedUrl);
+          toast({
+            description: cleanPrompt
+              ? "Share link copied — recipients sign in to view this prompt and reply."
+              : "Share link copied — recipients sign in to view only this message.",
+          });
           return;
         } catch {
           // Fall through
