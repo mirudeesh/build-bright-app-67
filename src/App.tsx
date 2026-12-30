@@ -15,6 +15,7 @@ import Onboarding from "./pages/Onboarding";
 import Admin from "./pages/Admin";
 import Legal from "./pages/Legal";
 import Overview from "./pages/Overview";
+import SharedMessage from "./pages/SharedMessage";
 
 const queryClient = new QueryClient();
 
@@ -30,6 +31,7 @@ const App = () => (
               <Route path="/" element={<Index />} />
               <Route path="/auth" element={<Auth />} />
               <Route path="/overview" element={<Overview />} />
+              <Route path="/shared/:shareId" element={<SharedMessage />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/reset-password" element={<ResetPassword />} />
               <Route path="/settings" element={<Settings />} />

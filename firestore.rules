@@ -31,6 +31,11 @@ rules_version = '2';
 //   - messagesJson: string (required, size <= 200000)
 //   - createdAt: timestamp (required, immutable, == request.time on create)
 //   - updatedAt: timestamp (required, == request.time on create/update)
+// - Collection shared_messages (ID: unguessable shareId, size 16..64) -> fields:
+//   - id: string (required, immutable, == shareId, size 16..64)
+//   - createdBy: string (required, immutable, == request.auth.uid, size 1..128)
+//   - content: string (required, immutable, size 1..32000) — single shared assistant message only
+//   - createdAt: timestamp (required, immutable, == request.time on create)
 //
 // Access Matrix:
 // - users/{userId}:
@@ -44,6 +49,12 @@ rules_version = '2';
 //   - get, list, delete: owner only (strict PII isolation)
 //   - create: owner only (uid == userId == request.auth.uid, email matches verified auth token email if present, valid schema)
 //   - update: owner only (valid schema, uid/email unchanged)
+// - shared_messages/{shareId}:
+//   - get: authenticated & verified user only (must know exact unguessable shareId; no other messages exposed)
+//   - list: denied (no enumeration)
+//   - create: authenticated creator only (createdBy == request.auth.uid, valid immutable schema)
+//   - update: denied (immutable snapshot)
+//   - delete: creator only (resource.data.createdBy == request.auth.uid)
 // - All other paths: denied by default.
 
 service cloud.firestore {
@@ -180,6 +191,28 @@ service cloud.firestore {
         && isValidUserPrivate(request.resource.data)
         && areImmutableFieldsUnchanged(['uid', 'email']);
       allow delete: if isOwner(userId);
+    }
+
+    function isValidSharedMessage(data, shareId) {
+      return hasRequiredFields(['id', 'createdBy', 'content', 'createdAt'])
+        && hasOnlyAllowedFields(['id', 'createdBy', 'content', 'createdAt'])
+        && data.id is string && data.id == shareId && data.id.size() >= 16 && data.id.size() <= 64
+        && data.id.matches("^[A-Za-z0-9_-]+$")
+        && data.createdBy is string && data.createdBy == request.auth.uid && data.createdBy.size() > 0 && data.createdBy.size() <= 128
+        && data.content is string && data.content.size() > 0 && data.content.size() <= 32000
+        && data.createdAt is timestamp;
+    }
+
+    match /shared_messages/{shareId} {
+      allow get: if isAuthenticated()
+        && (!('email_verified' in request.auth.token) || request.auth.token.email_verified == true);
+      allow list: if false;
+      allow create: if isAuthenticated()
+        && (!('email_verified' in request.auth.token) || request.auth.token.email_verified == true)
+        && request.resource.data.createdAt == request.time
+        && isValidSharedMessage(request.resource.data, shareId);
+      allow update: if false;
+      allow delete: if isAuthenticated() && resource.data.createdBy == request.auth.uid;
     }
 
     match /{document=**} {

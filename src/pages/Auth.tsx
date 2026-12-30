@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -13,6 +13,12 @@ import { z } from "zod";
 import { ArrowLeft, Loader2, Lock, Mail, ExternalLink } from "lucide-react";
 import PasswordStrengthIndicator from "@/components/PasswordStrengthIndicator";
 import { BRAND_NAME, COPYRIGHT_OWNER, setLocalTermsAccepted, CURRENT_TERMS_VERSION } from "@/lib/legal";
+import {
+  consumePendingNextPath,
+  getSafeNextPath,
+  POST_AUTH_NEXT_KEY,
+  savePendingNextPath,
+} from "@/lib/shareMessage";
 import { doc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 
@@ -79,6 +85,7 @@ const AppleIcon = () => (
 
 const Auth = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const {
     user,
     loading,
@@ -107,6 +114,23 @@ const Auth = () => {
   const [forgotEmail, setForgotEmail] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
 
+  const pendingSharedPath = (() => {
+    const q = new URLSearchParams(location.search).get("next");
+    const safeQ = getSafeNextPath(q);
+    if (safeQ) return safeQ;
+    try {
+      return getSafeNextPath(sessionStorage.getItem(POST_AUTH_NEXT_KEY));
+    } catch {
+      return null;
+    }
+  })();
+
+  useEffect(() => {
+    const q = new URLSearchParams(location.search).get("next");
+    const safeQ = getSafeNextPath(q);
+    if (safeQ) savePendingNextPath(safeQ);
+  }, [location.search]);
+
   // Create password state (shown after Google Sign-In if no password is set yet)
   const [newPassword, setNewPassword] = useState("");
   const [confirmNewPassword, setConfirmNewPassword] = useState("");
@@ -127,9 +151,10 @@ const Auth = () => {
 
   useEffect(() => {
     if (!loading && user && !needsPasswordSetup && user.emailVerified) {
-      navigate("/", { replace: true });
+      const target = consumePendingNextPath(location.search) || "/";
+      navigate(target, { replace: true });
     }
-  }, [loading, user, needsPasswordSetup, navigate]);
+  }, [loading, user, needsPasswordSetup, location.search, navigate]);
 
   const recordTermsAcceptance = async (uid: string) => {
     setLocalTermsAccepted(uid, true);
@@ -338,7 +363,7 @@ const Auth = () => {
         title: "Password created!",
         description: "You can now sign in with Google or your Gmail + password.",
       });
-      navigate("/");
+      navigate(consumePendingNextPath(location.search) || "/", { replace: true });
     } catch (error) {
       if (error instanceof z.ZodError) {
         const errors: Record<string, string> = {};
@@ -456,7 +481,7 @@ const Auth = () => {
                     className="w-full text-sm"
                     onClick={() => {
                       skipPasswordSetup();
-                      navigate("/");
+                      navigate(consumePendingNextPath(location.search) || "/", { replace: true });
                     }}
                     disabled={isLoading}
                   >
@@ -614,6 +639,11 @@ const Auth = () => {
           <img src={liquenoLogo} alt="Liqueno logo" draggable={false} onContextMenu={(e) => e.preventDefault()} className="h-10 w-10 rounded-xl ring-1 ring-white/10 select-none" />
           <h1 className="text-2xl font-bold text-foreground">Liqueno</h1>
         </div>
+        {pendingSharedPath && (
+          <div className="mb-3 rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2.5 text-center text-xs text-foreground">
+            Sign in or create an account to view this shared message.
+          </div>
+        )}
 
         <Tabs
           value={activeTab}

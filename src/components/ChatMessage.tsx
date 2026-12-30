@@ -1,7 +1,7 @@
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
-import { Bot, User, Copy, Check, Volume2, Square, ThumbsUp, ThumbsDown, Share2 } from "lucide-react";
+import { Bot, User, Copy, Check, Volume2, Square, ThumbsUp, ThumbsDown, Share2, Loader2 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -11,6 +11,7 @@ import liquenoLogo from "@/assets/liqueno-logo.png";
 import { buildHighlightRegex } from "@/lib/conversationInsights";
 import { speakWithNeuralVoice, stopAllSpeech, unlockAudioPlayback } from "@/lib/ttsClient";
 import { detectLanguageCode, getStoredVoiceAutoDetect, getStoredVoiceLanguage } from "@/lib/voiceConfig";
+import { createSharedMessageUrl } from "@/lib/shareMessage";
 
 interface ChatMessageProps {
   role: "user" | "assistant";
@@ -80,6 +81,8 @@ const ChatMessage = ({
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [feedback, setFeedback] = useState<"up" | "down" | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const [sharedUrl, setSharedUrl] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const highlightRegex = useMemo(() => {
@@ -150,25 +153,39 @@ const ChatMessage = ({
 
   const handleShare = async () => {
     const textContent = getPlainText().trim();
-    if (!textContent) return;
+    if (!textContent || sharing) return;
+
+    setSharing(true);
     try {
+      const url = sharedUrl || (await createSharedMessageUrl(textContent));
+      setSharedUrl(url);
+
       if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
         await navigator.share({
           title: "Liqueno",
-          text: textContent,
+          url,
         });
         return;
       }
-      await navigator.clipboard.writeText(textContent);
-      toast({ description: "Reply copied to share" });
+      await navigator.clipboard.writeText(url);
+      toast({ description: "Share link copied — recipients sign in to view only this message." });
     } catch (err) {
       if ((err as { name?: string })?.name === "AbortError") return;
-      try {
-        await navigator.clipboard.writeText(textContent);
-        toast({ description: "Reply copied to share" });
-      } catch {
-        toast({ description: "Unable to share this message", variant: "destructive" });
+      if (sharedUrl) {
+        try {
+          await navigator.clipboard.writeText(sharedUrl);
+          toast({ description: "Share link copied — recipients sign in to view only this message." });
+          return;
+        } catch {
+          // Fall through
+        }
       }
+      toast({
+        description: err instanceof Error ? err.message : "Unable to create share link",
+        variant: "destructive",
+      });
+    } finally {
+      setSharing(false);
     }
   };
 
@@ -481,12 +498,17 @@ const ChatMessage = ({
               type="button"
               variant="ghost"
               size="icon"
-              aria-label="Share message"
-              title="Share"
+              disabled={sharing}
+              aria-label="Share message link"
+              title="Share link to this message"
               className="h-8 w-8 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted/60"
               onClick={() => void handleShare()}
             >
-              <Share2 className="h-4 w-4" />
+              {sharing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Share2 className="h-4 w-4" />
+              )}
             </Button>
           </div>
         )}
