@@ -19,3 +19,5 @@ drizzle/
 *.lock
 *.lockb
 package-lock.json
+android/
+ios/

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Liqueno</string>
+    <string name="title_activity_main">Liqueno</string>
+    <string name="package_name">run.cloud.liqueno</string>
+    <string name="custom_url_scheme">run.cloud.liqueno</string>
+</resources>

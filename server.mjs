@@ -62,6 +62,8 @@ const CSP_POLICY = [
   "media-src 'self' blob: data:",
   "connect-src 'self' https://liqueno-chat-proxy.notmirudeesh.workers.dev https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com wss://*.firebaseio.com",
   "frame-src 'self' https://polynomial-campaign-j7jcg.firebaseapp.com https://accounts.google.com",
+  "worker-src 'self'",
+  "manifest-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
