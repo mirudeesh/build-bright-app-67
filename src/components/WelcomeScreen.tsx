@@ -5,7 +5,7 @@ import ChatInput, { ComposerMode } from "@/components/ChatInput";
 interface WelcomeScreenProps {
   onSend: (
     message: string | { text: string; image: string },
-    options?: { think?: boolean; mode?: ComposerMode }
+    options?: { think?: boolean; mode?: ComposerMode; fromVoice?: boolean }
   ) => void;
   disabled?: boolean;
   onOpenVoiceAssistant?: () => void;

@@ -24,6 +24,7 @@ import { useVoiceRecording } from "@/hooks/useVoiceRecording";
 import { useToast } from "@/hooks/use-toast";
 import { validateImageFile } from "@/lib/imageValidation";
 import { getStoredVoiceLanguage, getVoiceLanguageOption } from "@/lib/voiceConfig";
+import { unlockAudioPlayback } from "@/lib/ttsClient";
 
 export type ComposerMode = "default" | "think" | "image" | "write" | "search";
 
@@ -58,7 +59,7 @@ declare global {
 export interface ChatInputProps {
   onSend: (
     message: string | { text: string; image: string },
-    options?: { think?: boolean; mode?: ComposerMode }
+    options?: { think?: boolean; mode?: ComposerMode; fromVoice?: boolean }
   ) => void;
   disabled?: boolean;
   activeMode?: ComposerMode;
@@ -102,6 +103,7 @@ const ChatInput = ({
   const [internalMode, setInternalMode] = useState<ComposerMode>("default");
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const usedVoiceInputRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fallbackInputRef = useRef<HTMLInputElement>(null);
   const inputRef = externalInputRef ?? fallbackInputRef;
@@ -128,6 +130,7 @@ const ChatInput = ({
         onSend(`[Voice Message: ${base64Audio.slice(0, 50)}...]`, {
           think: thinkEnabled,
           mode: currentMode,
+          fromVoice: true,
         });
         clearRecording();
       };
@@ -167,6 +170,7 @@ const ChatInput = ({
 
   const handleVoiceToggle = () => {
     if (disabled) return;
+    unlockAudioPlayback();
 
     const SpeechCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechCtor) {
@@ -190,11 +194,16 @@ const ChatInput = ({
       const baseText = input.trim();
 
       recognition.onresult = (event) => {
-        let transcript = "";
+        const parts: string[] = [];
         for (let i = 0; i < event.results.length; i++) {
-          transcript += event.results[i][0]?.transcript || "";
+          const piece = (event.results[i][0]?.transcript || "").trim();
+          if (piece) parts.push(piece);
         }
-        const combined = baseText ? `${baseText} ${transcript}` : transcript;
+        const transcript = parts.join(" ").replace(/\s+/g, " ").trim();
+        if (transcript) {
+          usedVoiceInputRef.current = true;
+        }
+        const combined = baseText ? `${baseText} ${transcript}`.trim() : transcript;
         setInput(combined);
       };
 
@@ -244,6 +253,12 @@ const ChatInput = ({
       setIsListening(false);
     }
 
+    const fromVoice = usedVoiceInputRef.current;
+    usedVoiceInputRef.current = false;
+    if (fromVoice) {
+      unlockAudioPlayback();
+    }
+
     const effectiveMode: ComposerMode =
       currentMode !== "default" ? currentMode : thinkEnabled ? "think" : "default";
 
@@ -251,10 +266,10 @@ const ChatInput = ({
       const text = input.trim()
         ? formatPromptWithMode(input)
         : "What's in this image?";
-      onSend({ text, image: selectedImage }, { think: thinkEnabled, mode: effectiveMode });
+      onSend({ text, image: selectedImage }, { think: thinkEnabled, mode: effectiveMode, fromVoice });
       setSelectedImage(null);
     } else {
-      onSend(formatPromptWithMode(input), { think: thinkEnabled, mode: effectiveMode });
+      onSend(formatPromptWithMode(input), { think: thinkEnabled, mode: effectiveMode, fromVoice });
     }
 
     setInput("");
@@ -374,7 +389,11 @@ const ChatInput = ({
           ref={inputRef}
           type="text"
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (!val.trim()) usedVoiceInputRef.current = false;
+            setInput(val);
+          }}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           disabled={disabled}

@@ -5,7 +5,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, Square, KeyRound, Cpu, Sparkles, Activity, Loader2, Plus, RotateCcw, Smartphone, Download, CheckCircle2 } from "lucide-react";
+import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, Square, KeyRound, Cpu, Sparkles, Activity, Loader2, Smartphone, Download, CheckCircle2 } from "lucide-react";
 import { usePwaInstall } from "@/hooks/usePwaInstall";
 import {
   DEFAULT_VOICE_LANGUAGE,
@@ -23,9 +23,7 @@ import {
   AI_MODELS,
   describeFallbackReason,
   fetchProviderStatus,
-  getStoredEnabledModelIds,
   getStoredModelId,
-  setStoredEnabledModelIds,
   setStoredModelId,
   testAllModels,
   type LiquenoModelId,
@@ -79,7 +77,6 @@ const Settings = () => {
   const [chatSounds, setChatSounds] = useState(true);
   const [ragEnabled, setRagEnabled] = useState<boolean>(getStoredRecentsRagEnabled);
   const [aiModel, setAiModel] = useState<LiquenoModelId>(getStoredModelId);
-  const [enabledModelIds, setEnabledModelIds] = useState<LiquenoModelId[]>(getStoredEnabledModelIds);
   const [providers, setProviders] = useState<ProviderStatus | null>(null);
   const [testingModels, setTestingModels] = useState(false);
   const [modelResults, setModelResults] = useState<ModelProbeResult[] | null>(null);
@@ -493,44 +490,39 @@ const Settings = () => {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {AI_MODELS.some((m) => m.provider === "gemini" && enabledModelIds.includes(m.id)) && (
-                    <SelectGroup>
-                      <SelectLabel>Default</SelectLabel>
-                      {AI_MODELS.filter((m) => m.provider === "gemini" && enabledModelIds.includes(m.id)).map((m) => (
-                        <SelectItem key={m.id} value={m.id}>
-                          {m.name} — {m.description}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  )}
-                  {AI_MODELS.some((m) => m.provider === "nvidia" && enabledModelIds.includes(m.id)) && (
-                    <SelectGroup>
-                      <SelectLabel>NVIDIA Nemotron (NIM)</SelectLabel>
-                      {AI_MODELS.filter((m) => m.provider === "nvidia" && enabledModelIds.includes(m.id)).map((m) => (
-                        <SelectItem key={m.id} value={m.id}>
-                          <span className="inline-flex items-center gap-1.5">
-                            <span>
-                              {m.name} — {m.description}
-                            </span>
-                            {m.limited && (
-                              <span className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                                Limited
-                              </span>
-                            )}
+                  <SelectGroup>
+                    <SelectLabel>Default</SelectLabel>
+                    {AI_MODELS.filter((m) => m.provider === "gemini").map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.name} — {m.description}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel>NVIDIA Nemotron (NIM)</SelectLabel>
+                    {AI_MODELS.filter((m) => m.provider === "nvidia").map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>
+                            {m.name} — {m.description}
                           </span>
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  )}
+                          {m.limited && (
+                            <span className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                              Limited
+                            </span>
+                          )}
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
                 </SelectContent>
               </Select>
-              {aiModel === "nemotron-ultra" && enabledModelIds.includes("nemotron-ultra") && (
+              {aiModel === "nemotron-ultra" && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
                   <span>
                     <strong>Limited:</strong> NVIDIA restricts Nemotron 3 Ultra on many free accounts (404). Liqueno automatically falls back to <strong>Super VL</strong>.
                   </span>
-                  {enabledModelIds.includes("nemotron-super") && (
-                    <Button
+                  <Button
                       type="button"
                       variant="outline"
                       size="sm"
@@ -543,7 +535,6 @@ const Settings = () => {
                     >
                       Use Super VL
                     </Button>
-                  )}
                 </div>
               )}
               {providers && (
@@ -607,32 +598,13 @@ const Settings = () => {
             <Separator />
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <Label className="text-xs font-medium text-muted-foreground">
-                  Models shown in chat ({enabledModelIds.length}/{AI_MODELS.length})
-                </Label>
-                {enabledModelIds.length < AI_MODELS.length && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-[11px] gap-1"
-                    onClick={() => {
-                      const next = setStoredEnabledModelIds(AI_MODELS.map((m) => m.id));
-                      setEnabledModelIds(next);
-                      toast({ description: "Restored all models to chat." });
-                    }}
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    Restore all
-                  </Button>
-                )}
-              </div>
+              <Label className="text-xs font-medium text-muted-foreground">
+                Chat models ({AI_MODELS.length})
+              </Label>
 
               <div className="space-y-1.5">
-                {AI_MODELS.filter((m) => enabledModelIds.includes(m.id)).map((m) => {
+                {AI_MODELS.map((m) => {
                   const isActive = m.id === aiModel;
-                  const isOnlyOne = enabledModelIds.length <= 1;
                   return (
                     <div
                       key={m.id}
@@ -649,83 +621,24 @@ const Settings = () => {
                         </div>
                         <p className="text-[11px] text-muted-foreground truncate">{m.description}</p>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <Button
-                          type="button"
-                          variant={isActive ? "secondary" : "outline"}
-                          size="sm"
-                          className="h-7 px-2.5 text-xs"
-                          disabled={isActive}
-                          onClick={() => {
-                            setAiModel(m.id);
-                            setStoredModelId(m.id);
-                            toast({ description: `Switched chat model to ${m.name}.` });
-                          }}
-                        >
-                          {isActive ? "Active" : "Use"}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`Remove ${m.name}`}
-                          title={isOnlyOne ? "At least one model must stay enabled" : `Remove ${m.name} from chat`}
-                          disabled={isOnlyOne}
-                          className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                          onClick={() => {
-                            if (isOnlyOne) return;
-                            const next = setStoredEnabledModelIds(
-                              enabledModelIds.filter((id) => id !== m.id)
-                            );
-                            setEnabledModelIds(next);
-                            if (aiModel === m.id) {
-                              setAiModel(next[0]);
-                            }
-                            toast({ description: `Removed ${m.shortName} from chat.` });
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
+                      <Button
+                        type="button"
+                        variant={isActive ? "secondary" : "outline"}
+                        size="sm"
+                        className="h-7 px-2.5 text-xs shrink-0"
+                        disabled={isActive}
+                        onClick={() => {
+                          setAiModel(m.id);
+                          setStoredModelId(m.id);
+                          toast({ description: `Switched chat model to ${m.name}.` });
+                        }}
+                      >
+                        {isActive ? "Active" : "Use"}
+                      </Button>
                     </div>
                   );
                 })}
               </div>
-
-              {AI_MODELS.some((m) => !enabledModelIds.includes(m.id)) && (
-                <div className="pt-2 space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Removed models</Label>
-                  {AI_MODELS.filter((m) => !enabledModelIds.includes(m.id)).map((m) => (
-                    <div
-                      key={m.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-border px-3 py-1.5"
-                    >
-                      <div className="min-w-0 flex-1 flex items-center gap-1.5">
-                        <span className="text-xs text-muted-foreground truncate">{m.name}</span>
-                        {m.limited && (
-                          <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] text-amber-700 dark:text-amber-300">
-                            Limited
-                          </span>
-                        )}
-                      </div>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-6 px-2 text-[11px] gap-1 shrink-0"
-                        onClick={() => {
-                          const next = setStoredEnabledModelIds([...enabledModelIds, m.id]);
-                          setEnabledModelIds(next);
-                          toast({ description: `Added ${m.shortName} back to chat.` });
-                        }}
-                      >
-                        <Plus className="h-3 w-3" />
-                        Add
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           </CardContent>
         </Card>

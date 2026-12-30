@@ -19,18 +19,37 @@ export interface SpeakOptions {
   onStart?: (provider: TtsPlaybackProvider) => void;
   onEnd?: () => void;
   onError?: (message: string) => void;
+  onAutoplayBlocked?: () => void;
 }
 
 const MAX_TTS_CHARS = 900;
 
-let activeAudio: HTMLAudioElement | null = null;
+let sharedAudio: HTMLAudioElement | null = null;
 let activeObjectUrl: string | null = null;
 let activeAbort: AbortController | null = null;
 let activeRunId = 0;
 
-// Tiny silent WAV used to unlock HTMLAudioElement playback on iOS/Android user gestures
+// Tiny silent WAV used to unlock the singleton HTMLAudioElement on iOS/Android user gestures
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+function getSharedAudio(): HTMLAudioElement | null {
+  if (typeof window === "undefined" || typeof Audio === "undefined") return null;
+  if (!sharedAudio) {
+    const audio = new Audio();
+    audio.preload = "auto";
+    audio.setAttribute("playsinline", "true");
+    (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+    sharedAudio = audio;
+  }
+  return sharedAudio;
+}
+
+function clearSharedAudioHandlers(audio: HTMLAudioElement) {
+  audio.onplay = null;
+  audio.onended = null;
+  audio.onerror = null;
+}
 
 export function stripMarkdownForSpeech(text: string): string {
   return text
@@ -45,11 +64,27 @@ export function stripMarkdownForSpeech(text: string): string {
 
 export function unlockAudioPlayback() {
   try {
-    const audio = new Audio(SILENT_WAV_DATA_URI);
-    audio.volume = 0;
-    const p = audio.play();
-    if (p && typeof p.catch === "function") {
-      p.catch(() => {});
+    const audio = getSharedAudio();
+    // Don't interrupt an active neural reply already playing on the singleton element
+    if (audio && !activeObjectUrl) {
+      clearSharedAudioHandlers(audio);
+      audio.muted = true;
+      audio.volume = 0;
+      audio.src = SILENT_WAV_DATA_URI;
+      const p = audio.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          if (!activeObjectUrl && sharedAudio === audio) {
+            audio.pause();
+            audio.currentTime = 0;
+            audio.muted = false;
+            audio.volume = 1;
+          }
+        }).catch(() => {
+          audio.muted = false;
+          audio.volume = 1;
+        });
+      }
     }
   } catch {
     // Ignore unlock errors
@@ -57,6 +92,7 @@ export function unlockAudioPlayback() {
   try {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.getVoices();
+      window.speechSynthesis.resume?.();
     }
   } catch {
     // Ignore
@@ -69,15 +105,16 @@ export function stopAllSpeech() {
     activeAbort.abort();
     activeAbort = null;
   }
-  if (activeAudio) {
+  if (sharedAudio) {
     try {
-      activeAudio.pause();
-      activeAudio.currentTime = 0;
-      activeAudio.src = "";
+      clearSharedAudioHandlers(sharedAudio);
+      sharedAudio.pause();
+      sharedAudio.currentTime = 0;
+      sharedAudio.removeAttribute("src");
+      sharedAudio.load();
     } catch {
       // Ignore audio stop errors
     }
-    activeAudio = null;
   }
   if (activeObjectUrl) {
     try {
@@ -262,7 +299,13 @@ async function speakWithBrowserFallback(
       utterance.onend = () => {
         speakNext();
       };
-      utterance.onerror = () => {
+      utterance.onerror = (event) => {
+        const errCode = (event as SpeechSynthesisErrorEvent | undefined)?.error;
+        if (errCode === "not-allowed" && runId === activeRunId) {
+          options.onAutoplayBlocked?.();
+          resolve(true);
+          return;
+        }
         if (runId === activeRunId) {
           options.onEnd?.();
         }
@@ -354,19 +397,29 @@ export async function speakWithNeuralVoice(options: SpeakOptions): Promise<TtsPl
         const blob = await resp.blob();
         if (runId !== activeRunId) return null;
 
-        if (blob.size > 200) {
+        const audio = getSharedAudio();
+        if (blob.size > 200 && audio) {
           const objectUrl = URL.createObjectURL(blob);
-          const audio = new Audio(objectUrl);
-          audio.preload = "auto";
-          activeAudio = audio;
+          clearSharedAudioHandlers(audio);
+          if (activeObjectUrl) {
+            try {
+              URL.revokeObjectURL(activeObjectUrl);
+            } catch {
+              // Ignore
+            }
+          }
           activeObjectUrl = objectUrl;
 
           const cleanup = () => {
-            if (activeAudio === audio) {
-              activeAudio = null;
+            if (sharedAudio === audio) {
+              clearSharedAudioHandlers(audio);
             }
             if (activeObjectUrl === objectUrl) {
-              URL.revokeObjectURL(objectUrl);
+              try {
+                URL.revokeObjectURL(objectUrl);
+              } catch {
+                // Ignore
+              }
               activeObjectUrl = null;
             }
           };
@@ -397,8 +450,28 @@ export async function speakWithNeuralVoice(options: SpeakOptions): Promise<TtsPl
             }
           };
 
-          await audio.play();
-          return provider;
+          audio.muted = false;
+          audio.volume = 1;
+          audio.src = objectUrl;
+          audio.currentTime = 0;
+
+          try {
+            await audio.play();
+            return provider;
+          } catch (playErr) {
+            const errName = (playErr as { name?: string })?.name;
+            if (errName === "AbortError") {
+              return null;
+            }
+            cleanup();
+            if (errName === "NotAllowedError") {
+              if (runId === activeRunId) {
+                options.onAutoplayBlocked?.();
+              }
+              return null;
+            }
+            // Fall through cleanly to browser speechSynthesis on decode/other errors
+          }
         }
       }
     } catch (err) {

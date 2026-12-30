@@ -118,7 +118,7 @@ const ChatModelPicker = ({ onManageModels }: ChatModelPickerProps) => {
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={onManageModels} className="gap-2 text-xs cursor-pointer">
           <Settings2 className="h-3.5 w-3.5" />
-          Manage or remove models in Settings
+          Manage models in Settings
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

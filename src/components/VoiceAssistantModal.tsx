@@ -107,10 +107,14 @@ const VoiceAssistantModal = ({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
   const [transcript, setTranscript] = useState("");
+  const [lastReplyText, setLastReplyText] = useState("");
+  const [autoplayBlockedText, setAutoplayBlockedText] = useState<string | null>(null);
   const [speechSupported, setSpeechSupported] = useState(true);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const lastSpokenCountRef = useRef<number>(assistantMessageCount);
+  const awaitingReplyRef = useRef<boolean>(false);
+  const wasThinkingRef = useRef<boolean>(false);
   const finalTranscriptRef = useRef<string>("");
   const lastUserLangRef = useRef<string>(defaultLangCode);
 
@@ -157,7 +161,10 @@ const VoiceAssistantModal = ({
         setDetectedLangCode(targetOption.code);
       }
 
-      if (force) unlockAudioPlayback();
+      if (force) {
+        unlockAudioPlayback();
+        setAutoplayBlockedText(null);
+      }
       setIsSynthesizing(true);
       void speakWithNeuralVoice({
         text,
@@ -165,6 +172,7 @@ const VoiceAssistantModal = ({
         language: targetOption.code,
         deviceVoiceUri,
         onStart: (provider) => {
+          setAutoplayBlockedText(null);
           setIsSynthesizing(false);
           setActiveEngine(provider);
           setIsSpeaking(true);
@@ -172,6 +180,11 @@ const VoiceAssistantModal = ({
         onEnd: () => {
           setIsSynthesizing(false);
           setIsSpeaking(false);
+        },
+        onAutoplayBlocked: () => {
+          setIsSynthesizing(false);
+          setIsSpeaking(false);
+          setAutoplayBlockedText(text);
         },
         onError: (msg) => {
           setIsSynthesizing(false);
@@ -224,6 +237,7 @@ const VoiceAssistantModal = ({
       unlockAudioPlayback();
       finalTranscriptRef.current = "";
       setTranscript("");
+      setAutoplayBlockedText(null);
 
       const langOpt = getVoiceLanguageOption(langOverride ?? listeningLangCode);
 
@@ -234,11 +248,12 @@ const VoiceAssistantModal = ({
         recognition.continuous = false;
 
         recognition.onresult = (event) => {
-          let combined = "";
+          const parts: string[] = [];
           for (let i = 0; i < event.results.length; i++) {
-            combined += event.results[i][0]?.transcript || "";
+            const piece = (event.results[i][0]?.transcript || "").trim();
+            if (piece) parts.push(piece);
           }
-          const cleaned = combined.trim();
+          const cleaned = parts.join(" ").replace(/\s+/g, " ").trim();
           finalTranscriptRef.current = cleaned;
           setTranscript(cleaned);
 
@@ -269,6 +284,9 @@ const VoiceAssistantModal = ({
               : defaultLangCode;
             lastUserLangRef.current = finalLang;
             setDetectedLangCode(finalLang);
+            lastSpokenCountRef.current = assistantMessageCount;
+            awaitingReplyRef.current = true;
+            setLastReplyText("");
             onSendTranscript(spoken);
           }
         };
@@ -280,7 +298,7 @@ const VoiceAssistantModal = ({
         setIsListening(false);
       }
     },
-    [autoDetect, defaultLangCode, listeningLangCode, onSendTranscript, stopListening, stopSpeaking, toast]
+    [assistantMessageCount, autoDetect, defaultLangCode, listeningLangCode, onSendTranscript, stopListening, stopSpeaking, toast]
   );
 
   // Sync latest Settings preferences and start listening whenever modal opens
@@ -303,22 +321,39 @@ const VoiceAssistantModal = ({
       setDetectedLangCode(null);
       lastUserLangRef.current = storedLang;
       lastSpokenCountRef.current = assistantMessageCount;
+      awaitingReplyRef.current = false;
+      wasThinkingRef.current = false;
       setTranscript("");
+      setLastReplyText("");
+      setAutoplayBlockedText(null);
       const timer = setTimeout(() => startListening(storedLang), 250);
       return () => clearTimeout(timer);
     }
     stopListening();
     stopSpeaking();
+    awaitingReplyRef.current = false;
+    wasThinkingRef.current = false;
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   // Speak new Liqueno assistant replies automatically in the detected/matching language
   useEffect(() => {
-    if (!open || isThinking) return;
-    if (assistantMessageCount > lastSpokenCountRef.current && latestAssistantMessage) {
+    if (!open) return;
+    if (isThinking) {
+      wasThinkingRef.current = true;
+      return;
+    }
+    const cleanReply = latestAssistantMessage?.trim() || "";
+    if (assistantMessageCount > lastSpokenCountRef.current && cleanReply) {
       lastSpokenCountRef.current = assistantMessageCount;
-      speakText(latestAssistantMessage);
+      awaitingReplyRef.current = false;
+      wasThinkingRef.current = false;
+      setLastReplyText(cleanReply);
+      speakText(cleanReply);
+    } else if (wasThinkingRef.current && awaitingReplyRef.current) {
+      awaitingReplyRef.current = false;
+      wasThinkingRef.current = false;
     }
   }, [open, isThinking, assistantMessageCount, latestAssistantMessage, speakText]);
 
@@ -430,6 +465,24 @@ const VoiceAssistantModal = ({
                 ? `Speak in ${activeListeningLang.label} or switch language above — replies speak back in the same language.`
                 : `Selected voice: ${activePreset.name} · Default language: ${activeDefaultLang.label}`}
             </p>
+          )}
+
+          {autoplayBlockedText && (
+            <Button
+              type="button"
+              size="sm"
+              className="gap-1.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white"
+              onClick={() => speakText(autoplayBlockedText, activePreset, true)}
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Tap to hear reply
+            </Button>
+          )}
+
+          {lastReplyText && (
+            <div className="w-full max-w-sm max-h-28 overflow-y-auto rounded-lg border border-border/70 bg-background/60 px-3 py-2 text-xs text-muted-foreground leading-relaxed text-left">
+              {lastReplyText}
+            </div>
           )}
         </div>
 

@@ -83,20 +83,7 @@ export function getModelOption(id?: string | null): LiquenoModelOption {
 }
 
 export function getStoredEnabledModelIds(): LiquenoModelId[] {
-  try {
-    const raw = localStorage.getItem(ENABLED_MODELS_KEY);
-    if (!raw) return [...ALL_MODEL_IDS];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [...ALL_MODEL_IDS];
-    const valid = parsed.filter(
-      (id): id is LiquenoModelId =>
-        typeof id === "string" && AI_MODELS.some((m) => m.id === id)
-    );
-    const deduped = Array.from(new Set(valid));
-    return deduped.length > 0 ? deduped : [DEFAULT_AI_MODEL_ID];
-  } catch {
-    return [...ALL_MODEL_IDS];
-  }
+  return [...ALL_MODEL_IDS];
 }
 
 export function getEnabledModels(): LiquenoModelOption[] {

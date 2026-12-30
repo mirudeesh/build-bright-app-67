@@ -11,14 +11,19 @@ import ChatModelPicker from "@/components/ChatModelPicker";
 import { useChat } from "@/hooks/useChat";
 import { useAuth } from "@/hooks/useAuth";
 import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
-import { setStoredVoiceLanguage } from "@/lib/voiceConfig";
-import { unlockAudioPlayback } from "@/lib/ttsClient";
+import {
+  detectLanguageCode,
+  getStoredVoiceAutoDetect,
+  getStoredVoiceLanguage,
+  setStoredVoiceLanguage,
+} from "@/lib/voiceConfig";
+import { speakWithNeuralVoice, stopAllSpeech, unlockAudioPlayback } from "@/lib/ttsClient";
 import {
   CURRENT_TERMS_VERSION,
   getLocalTermsAccepted,
   setLocalTermsAccepted,
 } from "@/lib/legal";
-import { Trash2, PanelLeft, Ghost } from "lucide-react";
+import { Trash2, PanelLeft, Ghost, Volume2, Square, Play } from "lucide-react";
 import liquenoLogo from "@/assets/liqueno-logo.png";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
@@ -60,6 +65,95 @@ const Index = () => {
   const [termsStatus, setTermsStatus] = useState<"checking" | "accepted" | "required">("checking");
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [composerMode, setComposerMode] = useState<ComposerMode>("default");
+  const [inlineSpeaking, setInlineSpeaking] = useState(false);
+  const [blockedInlineReply, setBlockedInlineReply] = useState<string | null>(null);
+  const pendingVoiceReplyRef = useRef(false);
+  const voiceReplyBaselineRef = useRef(0);
+  const wasLoadingVoiceRef = useRef(false);
+
+  const assistantMessageCount = messages.filter((m) => m.role === "assistant").length;
+  const latestAssistantMessage = (() => {
+    const last = [...messages].reverse().find((m) => m.role === "assistant");
+    if (!last) return undefined;
+    return typeof last.content === "string"
+      ? last.content
+      : last.content.map((p) => p.text || "").join(" ");
+  })();
+
+  const speakInlineReply = (text: string, fromGesture = false) => {
+    if (!text.trim()) return;
+    if (fromGesture) {
+      unlockAudioPlayback();
+      setBlockedInlineReply(null);
+    }
+    const defaultLang = getStoredVoiceLanguage();
+    const lang = getStoredVoiceAutoDetect() ? detectLanguageCode(text, defaultLang) : defaultLang;
+    void speakWithNeuralVoice({
+      text,
+      language: lang,
+      onStart: () => {
+        setBlockedInlineReply(null);
+        setInlineSpeaking(true);
+      },
+      onEnd: () => {
+        setInlineSpeaking(false);
+      },
+      onAutoplayBlocked: () => {
+        setInlineSpeaking(false);
+        setBlockedInlineReply(text);
+      },
+      onError: () => {
+        setInlineSpeaking(false);
+      },
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      stopAllSpeech();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (voiceOpen) {
+      pendingVoiceReplyRef.current = false;
+      wasLoadingVoiceRef.current = false;
+      setBlockedInlineReply(null);
+      return;
+    }
+    if (!pendingVoiceReplyRef.current) return;
+    if (isLoading) {
+      wasLoadingVoiceRef.current = true;
+      return;
+    }
+    const cleanReply = latestAssistantMessage?.trim() || "";
+    if (assistantMessageCount > voiceReplyBaselineRef.current && cleanReply) {
+      pendingVoiceReplyRef.current = false;
+      wasLoadingVoiceRef.current = false;
+      speakInlineReply(cleanReply);
+    } else if (wasLoadingVoiceRef.current) {
+      pendingVoiceReplyRef.current = false;
+      wasLoadingVoiceRef.current = false;
+    }
+  }, [voiceOpen, isLoading, assistantMessageCount, latestAssistantMessage]);
+
+  const handleChatSend = (
+    message: string | { text: string; image: string },
+    options?: { think?: boolean; mode?: ComposerMode; fromVoice?: boolean }
+  ) => {
+    if (options?.fromVoice && !voiceOpen) {
+      unlockAudioPlayback();
+      pendingVoiceReplyRef.current = true;
+      voiceReplyBaselineRef.current = assistantMessageCount;
+      wasLoadingVoiceRef.current = false;
+      setBlockedInlineReply(null);
+    } else {
+      pendingVoiceReplyRef.current = false;
+      wasLoadingVoiceRef.current = false;
+      setBlockedInlineReply(null);
+    }
+    void sendMessage(message, options);
+  };
 
   // Desktop opens sidebar by default; mobile starts collapsed as a slide-over drawer
   const [sidebarOpen, setSidebarOpen] = useState(() =>
@@ -360,7 +454,7 @@ const Index = () => {
           >
             {messages.length === 0 ? (
               <WelcomeScreen
-                onSend={sendMessage}
+                onSend={handleChatSend}
                 disabled={isLoading}
                 onOpenVoiceAssistant={() => {
                   unlockAudioPlayback();
@@ -432,8 +526,38 @@ const Index = () => {
         {messages.length > 0 && (
           <div className="border-t border-border bg-card/80 backdrop-blur-sm shrink-0">
             <div className="container mx-auto px-3 md:px-4 py-3 md:py-4 max-w-4xl">
+              {(inlineSpeaking || blockedInlineReply) && (
+                <div className="mb-2 flex justify-center">
+                  {inlineSpeaking ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="h-7 rounded-full gap-1.5 px-3 text-xs"
+                      onClick={() => {
+                        stopAllSpeech();
+                        setInlineSpeaking(false);
+                      }}
+                    >
+                      <Volume2 className="h-3.5 w-3.5 text-blue-500 animate-pulse" />
+                      <span>Speaking reply</span>
+                      <Square className="h-3 w-3 fill-current ml-0.5" />
+                    </Button>
+                  ) : blockedInlineReply ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-7 rounded-full gap-1.5 px-3 text-xs bg-blue-600 hover:bg-blue-700 text-white"
+                      onClick={() => speakInlineReply(blockedInlineReply, true)}
+                    >
+                      <Play className="h-3 w-3 fill-current" />
+                      Tap to hear reply
+                    </Button>
+                  ) : null}
+                </div>
+              )}
               <ChatInput
-                onSend={sendMessage}
+                onSend={handleChatSend}
                 disabled={isLoading}
                 activeMode={composerMode}
                 onModeChange={setComposerMode}
@@ -451,14 +575,8 @@ const Index = () => {
         open={voiceOpen}
         onOpenChange={setVoiceOpen}
         onSendTranscript={(text) => void sendMessage(text)}
-        latestAssistantMessage={(() => {
-          const last = [...messages].reverse().find((m) => m.role === "assistant");
-          if (!last) return undefined;
-          return typeof last.content === "string"
-            ? last.content
-            : last.content.map((p) => p.text || "").join(" ");
-        })()}
-        assistantMessageCount={messages.filter((m) => m.role === "assistant").length}
+        latestAssistantMessage={latestAssistantMessage}
+        assistantMessageCount={assistantMessageCount}
         isThinking={isLoading}
       />
     </div>
