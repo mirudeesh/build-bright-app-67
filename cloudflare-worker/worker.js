@@ -17,7 +17,7 @@ const ALLOWED_ORIGINS = new Set([
   "https://liqueno-693294851966.asia-south1.run.app",
 ]);
 
-const ALLOWED_MODES = new Set(["default", "write", "search", "image"]);
+const ALLOWED_MODES = new Set(["default", "write", "search", "image", "code"]);
 const ALLOWED_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MAX_REQUEST_BYTES = 6 * 1024 * 1024; // 6 MB
 const MAX_TTS_REQUEST_BYTES = 16 * 1024; // 16 KB
@@ -29,8 +29,11 @@ const RATE_LIMIT_MAX_PER_USER = 20;
 const RATE_LIMIT_MAX_PER_IP = 40;
 const TTS_RATE_LIMIT_MAX_PER_USER = 30;
 const TTS_RATE_LIMIT_MAX_PER_IP = 60;
+const IMAGE_RATE_LIMIT_MAX_PER_USER = 10;
+const IMAGE_RATE_LIMIT_MAX_PER_IP = 20;
 const PROBE_RATE_LIMIT_MAX_PER_USER = 6;
 const NVIDIA_TIMEOUT_MS = 18_000;
+const IMAGE_TIMEOUT_MS = 45_000;
 const PROBE_TIMEOUT_MS = 10_000;
 
 const NVIDIA_MODELS = {
@@ -679,15 +682,27 @@ async function handleChat(request, env, origin) {
   if (think) {
     systemParts.push("Think carefully step-by-step and provide a thorough, well-reasoned answer.");
   }
-  if (mode === "write") {
+  if (built.hasImage) {
+    systemParts.push(
+      "The user attached an image. First answer their request clearly. Then ALWAYS add a section titled '### Detailed Image Prompt' containing a rich, vivid, copy-ready prompt (subject, pose/expression, setting, lighting, color palette, camera/lens/composition, textures, art style, mood, aspect ratio) inside a fenced ```prompt code block so the user can copy it or tap Make it to recreate or edit the image."
+    );
+  }
+  if (mode === "code") {
+    systemParts.push(
+      "The user wants code. Write complete, clean, production-ready, runnable code in properly labeled fenced markdown code blocks (with exact language tags like tsx, python, html, css, js). Include brief setup/run instructions and avoid missing placeholders or TODO stubs."
+    );
+  } else if (mode === "write") {
     systemParts.push("Focus on clear, polished writing, editing, and tone matching.");
   } else if (mode === "search") {
     systemParts.push("Answer clearly using up-to-date facts and cite key sources when available.");
   } else if (mode === "image") {
     systemParts.push(
-      "The user wants to create an image or sticker. Provide a creative concept and detailed prompt."
+      "The user wants to create an image or sticker. Provide a short creative concept and put a vivid, ready-to-render prompt inside a fenced ```prompt code block so they can tap Make it to generate it."
     );
   }
+  systemParts.push(
+    "When the user asks for code in any mode, return complete runnable code in labeled fenced code blocks with concise instructions."
+  );
   const systemPrompt = systemParts.join(" ");
   const maxOutputTokens = think ? 2048 : 1024;
   let fallbackHeader = "";
@@ -1080,6 +1095,204 @@ async function handleTts(request, env, origin) {
   return jsonResponse({ error: "Unable to synthesize speech right now." }, 502, origin);
 }
 
+function extractGeneratedImage(json) {
+  let imageData = "";
+  let mimeType = "image/png";
+  let textParts = [];
+
+  if (json?.output_image?.data) {
+    imageData = String(json.output_image.data);
+    mimeType = json.output_image.mime_type || json.output_image.mimeType || "image/png";
+  }
+
+  const steps = Array.isArray(json?.steps) ? json.steps : [];
+  for (const step of steps) {
+    const contentList = Array.isArray(step?.content) ? step.content : [];
+    for (const part of contentList) {
+      if (part?.type === "text" && typeof part.text === "string" && part.text.trim()) {
+        textParts.push(part.text.trim());
+      } else if (part?.type === "image" && part.data) {
+        imageData = String(part.data);
+        mimeType = part.mime_type || part.mimeType || "image/png";
+      }
+    }
+  }
+
+  const outputs = Array.isArray(json?.outputs) ? json.outputs : [];
+  for (const out of outputs) {
+    if (out?.type === "text" && typeof out.text === "string" && out.text.trim()) {
+      textParts.push(out.text.trim());
+    } else if (out?.type === "image" && out.data) {
+      imageData = String(out.data);
+      mimeType = out.mime_type || out.mimeType || "image/png";
+    }
+  }
+
+  if (typeof json?.output_text === "string" && json.output_text.trim() && textParts.length === 0) {
+    textParts.push(json.output_text.trim());
+  }
+
+  return {
+    data: imageData,
+    mimeType,
+    text: textParts.join("\n\n").trim(),
+  };
+}
+
+async function handleImage(request, env, origin) {
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    return jsonResponse({ error: "Origin not allowed." }, 403, origin);
+  }
+
+  if (!env.GEMINI_API_KEY) {
+    return jsonResponse({ error: "Image generation service is temporarily unavailable." }, 503, origin);
+  }
+
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  const ipLimit = checkRateLimit(`img:ip:${clientIp}`, IMAGE_RATE_LIMIT_MAX_PER_IP);
+  if (!ipLimit.allowed) {
+    return jsonResponse(
+      { error: "Too many image requests. Please wait a moment and try again." },
+      429,
+      origin,
+      { "Retry-After": String(ipLimit.retryAfterSec) }
+    );
+  }
+
+  const firebaseUser = await verifyFirebaseIdToken(
+    request.headers.get("Authorization"),
+    env.FIREBASE_API_KEY
+  );
+  if (!firebaseUser) {
+    return jsonResponse({ error: "Please sign in to generate images." }, 401, origin);
+  }
+
+  const userLimit = checkRateLimit(
+    `img:uid:${firebaseUser.localId || clientIp}`,
+    IMAGE_RATE_LIMIT_MAX_PER_USER
+  );
+  if (!userLimit.allowed) {
+    return jsonResponse(
+      { error: "Image rate limit reached. Please wait a minute before generating another image." },
+      429,
+      origin,
+      { "Retry-After": String(userLimit.retryAfterSec) }
+    );
+  }
+
+  const parsedBody = await readBoundedJson(request, MAX_REQUEST_BYTES);
+  if (parsedBody.error) {
+    return jsonResponse({ error: parsedBody.error }, parsedBody.status, origin);
+  }
+
+  const prompt =
+    typeof parsedBody.data?.prompt === "string"
+      ? parsedBody.data.prompt.trim().slice(0, MAX_TEXT_CHARS)
+      : "";
+  if (!prompt) {
+    return jsonResponse({ error: "Image prompt cannot be empty." }, 400, origin);
+  }
+
+  const inputParts = [{ type: "text", text: prompt }];
+
+  const rawImage = parsedBody.data?.image;
+  if (typeof rawImage === "string" && rawImage.startsWith("data:")) {
+    const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(
+      rawImage.trim()
+    );
+    if (!match) {
+      return jsonResponse({ error: "Unsupported reference image format." }, 400, origin);
+    }
+    const refMime = match[1];
+    const refB64 = match[2];
+    const approxBytes = Math.floor((refB64.length * 3) / 4);
+    if (
+      !ALLOWED_IMAGE_MIME.has(refMime) ||
+      approxBytes > MAX_IMAGE_DECODED_BYTES ||
+      !hasValidImageMagicBytes(refB64, refMime)
+    ) {
+      return jsonResponse({ error: "Invalid or oversized reference image." }, 400, origin);
+    }
+    inputParts.push({
+      type: "image",
+      mime_type: refMime,
+      data: refB64,
+    });
+  }
+
+  const imageModels = [
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-lite-image",
+    "gemini-3.1-flash-image",
+  ];
+
+  let lastStatus = 502;
+  let lastCode = "image_error";
+  for (const model of imageModels) {
+    try {
+      const resp = await fetchWithTimeout(
+        "https://generativelanguage.googleapis.com/v1beta/interactions",
+        {
+          method: "POST",
+          headers: {
+            "x-goog-api-key": env.GEMINI_API_KEY,
+            "Content-Type": "application/json",
+            "Api-Revision": "2026-05-20",
+          },
+          body: JSON.stringify({
+            model,
+            input: inputParts,
+            store: false,
+          }),
+        },
+        IMAGE_TIMEOUT_MS
+      );
+
+      if (!resp.ok) {
+        lastStatus = resp.status;
+        lastCode = `image_${resp.status}`;
+        const errText = await resp.text().catch(() => "");
+        console.error("Gemini image error:", model, resp.status, errText.slice(0, 200));
+        if (resp.status === 401 || resp.status === 403) break;
+        continue;
+      }
+
+      const json = await resp.json();
+      const extracted = extractGeneratedImage(json);
+      if (extracted.data) {
+        return jsonResponse(
+          {
+            ok: true,
+            model,
+            mimeType: extracted.mimeType,
+            data: extracted.data,
+            text: extracted.text,
+          },
+          200,
+          origin
+        );
+      }
+      lastCode = "image_empty";
+    } catch (err) {
+      const isAbort = err && typeof err === "object" && err.name === "AbortError";
+      lastCode = isAbort ? "image_timeout" : "image_error";
+      console.error("Gemini image exception:", model, lastCode);
+    }
+  }
+
+  return jsonResponse(
+    {
+      error:
+        lastStatus === 429
+          ? "Image generation is busy right now. Please try again in a moment."
+          : "Could not render the image right now. Liqueno will give you a detailed prompt to retry.",
+      code: lastCode,
+    },
+    lastStatus === 429 ? 429 : 502,
+    origin
+  );
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
@@ -1136,6 +1349,13 @@ export default {
         return jsonResponse({ error: "Method Not Allowed" }, 405, origin);
       }
       return handleChat(request, env, origin);
+    }
+
+    if (url.pathname === "/api/image") {
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "Method Not Allowed" }, 405, origin);
+      }
+      return handleImage(request, env, origin);
     }
 
     if (url.pathname === "/api/tts") {

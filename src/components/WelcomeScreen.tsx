@@ -1,11 +1,17 @@
 import { useRef, useState } from "react";
-import { Image as ImageIcon, Pencil, Globe } from "lucide-react";
+import { Image as ImageIcon, Pencil, Globe, Code2 } from "lucide-react";
 import ChatInput, { ComposerMode } from "@/components/ChatInput";
 
 interface WelcomeScreenProps {
   onSend: (
     message: string | { text: string; image: string },
-    options?: { think?: boolean; mode?: ComposerMode; fromVoice?: boolean }
+    options?: {
+      think?: boolean;
+      mode?: ComposerMode;
+      fromVoice?: boolean;
+      forceImage?: boolean;
+      referenceImage?: string;
+    }
   ) => void;
   disabled?: boolean;
   onOpenVoiceAssistant?: () => void;
@@ -37,6 +43,11 @@ const WelcomeScreen = ({
       mode: "image",
       icon: ImageIcon,
       label: "Create an image or sticker",
+    },
+    {
+      mode: "code",
+      icon: Code2,
+      label: "Write code",
     },
     {
       mode: "write",

@@ -145,6 +145,14 @@ export function getTtsEndpoint(): string {
   return "/api/tts";
 }
 
+export function getImageEndpoint(): string {
+  const chatUrl = getChatEndpoint();
+  if (/\/api\/chat\/?$/.test(chatUrl)) {
+    return chatUrl.replace(/\/api\/chat\/?$/, "/api/image");
+  }
+  return "/api/image";
+}
+
 export function getHealthEndpoint(): string {
   const chatUrl = getChatEndpoint();
   if (/\/api\/chat\/?$/.test(chatUrl)) {

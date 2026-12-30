@@ -12,6 +12,7 @@ import {
   Pencil,
   Globe,
   Paperclip,
+  Code2,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -42,7 +43,7 @@ import {
   type MicPermissionState,
 } from "@/lib/microphone";
 
-export type ComposerMode = "default" | "think" | "image" | "write" | "search";
+export type ComposerMode = "default" | "think" | "image" | "code" | "write" | "search";
 
 interface SpeechRecognitionEventLike {
   results: {
@@ -75,7 +76,13 @@ declare global {
 export interface ChatInputProps {
   onSend: (
     message: string | { text: string; image: string },
-    options?: { think?: boolean; mode?: ComposerMode; fromVoice?: boolean }
+    options?: {
+      think?: boolean;
+      mode?: ComposerMode;
+      fromVoice?: boolean;
+      forceImage?: boolean;
+      referenceImage?: string;
+    }
   ) => void;
   disabled?: boolean;
   activeMode?: ComposerMode;
@@ -90,8 +97,13 @@ const MODE_META: Record<
 > = {
   image: {
     label: "Create image",
-    placeholder: "Describe an image or sticker to create...",
+    placeholder: "Describe the image to generate...",
     icon: ImageIcon,
+  },
+  code: {
+    label: "Write code",
+    placeholder: "Describe the app, script, or code to build...",
+    icon: Code2,
   },
   write: {
     label: "Write or edit",
@@ -440,6 +452,14 @@ const ChatInput = ({
               {thinkEnabled ? "Turn off Think mode" : "Think (deeper answers)"}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setMode("image")}>
+              <ImageIcon className="mr-2 h-4 w-4" />
+              Create image
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setMode("code")}>
+              <Code2 className="mr-2 h-4 w-4" />
+              Write code
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={() => setMode("search")}>
               <Globe className="mr-2 h-4 w-4" />
               Search the web

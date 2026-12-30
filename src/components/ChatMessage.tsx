@@ -1,7 +1,7 @@
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
-import { Bot, User, Copy, Check, Volume2, Square, ThumbsUp, ThumbsDown, Share2, Loader2 } from "lucide-react";
+import { Bot, User, Copy, Check, Volume2, Square, ThumbsUp, ThumbsDown, Share2, Loader2, Sparkles, Download } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -17,6 +17,8 @@ interface ChatMessageProps {
   role: "user" | "assistant";
   content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
   promptText?: string;
+  referenceImage?: string;
+  onMakeIt?: (prompt: string, referenceImage?: string) => void;
   userAvatarUrl?: string | null;
   userName?: string | null;
   highlightKeywords?: string[];
@@ -72,6 +74,8 @@ const ChatMessage = ({
   role,
   content,
   promptText,
+  referenceImage,
+  onMakeIt,
   userAvatarUrl,
   userName,
   highlightKeywords = [],
@@ -233,36 +237,59 @@ const ChatMessage = ({
               );
             }
 
+            const lang = match ? match[1].toLowerCase() : "";
+            const isPromptBlock = lang === "prompt" || lang === "image-prompt";
+
             return (
-              <div className="relative group/code my-2">
-                <div className="absolute right-2 top-2 z-10">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 opacity-0 group-hover/code:opacity-100 transition-opacity bg-background/80 hover:bg-background border border-border"
-                    onClick={() => handleCopyCode(codeString)}
-                  >
-                    {copiedCode === codeString ? (
-                      <Check className="h-3.5 w-3.5 text-green-500" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
+              <div className="relative group/code my-2 rounded-lg overflow-hidden border border-border/60">
+                <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-zinc-900/95 border-b border-white/10">
+                  <span className="text-[11px] font-mono text-zinc-400">
+                    {isPromptBlock ? "Detailed Image Prompt" : lang || "code"}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {isPromptBlock && onMakeIt && !isUser && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-6 px-2.5 text-[11px] rounded-full gap-1 bg-blue-600 hover:bg-blue-700 text-white"
+                        onClick={() => onMakeIt(codeString, referenceImage)}
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        Make it
+                      </Button>
                     )}
-                  </Button>
-                </div>
-                {match && (
-                  <div className="absolute left-3 top-2 text-xs text-muted-foreground font-mono">
-                    {match[1]}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label="Copy code"
+                      className="h-6 px-2 text-[11px] gap-1 text-zinc-300 hover:text-white hover:bg-white/10"
+                      onClick={() => handleCopyCode(codeString)}
+                    >
+                      {copiedCode === codeString ? (
+                        <>
+                          <Check className="h-3 w-3 text-green-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </Button>
                   </div>
-                )}
+                </div>
                 <SyntaxHighlighter
                   style={oneDark as { [key: string]: React.CSSProperties }}
-                  language={match ? match[1] : "text"}
+                  language={isPromptBlock ? "text" : lang || "text"}
                   PreTag="div"
+                  wrapLongLines={isPromptBlock}
                   customStyle={{
                     margin: 0,
-                    borderRadius: "0.5rem",
-                    padding: "2.5rem 1rem 1rem 1rem",
-                    fontSize: "0.875rem",
+                    borderRadius: 0,
+                    padding: "0.85rem 1rem",
+                    fontSize: "0.8125rem",
                   }}
                 >
                   {codeString}
@@ -400,13 +427,27 @@ const ChatMessage = ({
             );
           }
           if (item.type === "image_url" && item.image_url?.url) {
+            const imgUrl = item.image_url.url;
             return (
-              <img
-                key={idx}
-                src={item.image_url.url}
-                alt="Uploaded"
-                className="max-w-xs rounded-lg border border-border"
-              />
+              <div key={idx} className="space-y-1.5">
+                <img
+                  src={imgUrl}
+                  alt={isUser ? "Uploaded" : "Generated by Liqueno"}
+                  className={`${
+                    isUser ? "max-w-xs" : "max-w-sm w-full"
+                  } rounded-xl border border-border object-cover`}
+                />
+                {!isUser && (
+                  <a
+                    href={imgUrl}
+                    download="liqueno-image.png"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/80 px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-accent transition-colors"
+                  >
+                    <Download className="h-3 w-3" />
+                    Download image
+                  </a>
+                )}
+              </div>
             );
           }
           return null;

@@ -46,7 +46,6 @@ import {
   type TtsPlaybackProvider,
 } from "@/lib/ttsClient";
 import {
-  getMicrophonePermissionState,
   MIC_BLOCKED_HINT,
   MIC_DEVICE_HINT,
   requestMicrophonePermission,
@@ -85,6 +84,7 @@ interface VoiceAssistantModalProps {
   latestAssistantMessage?: string;
   assistantMessageCount: number;
   isThinking: boolean;
+  micPermissionRequest?: Promise<MicPermissionState> | null;
 }
 
 const VoiceAssistantModal = ({
@@ -94,6 +94,7 @@ const VoiceAssistantModal = ({
   latestAssistantMessage,
   assistantMessageCount,
   isThinking,
+  micPermissionRequest,
 }: VoiceAssistantModalProps) => {
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -349,13 +350,11 @@ const VoiceAssistantModal = ({
       setAutoplayBlockedText(null);
 
       let cancelled = false;
-      let autoStarted = false;
-      void getMicrophonePermissionState().then((state) => {
+      const permPromise = micPermissionRequest || requestMicrophonePermission();
+      void permPromise.then((state) => {
         if (cancelled) return;
         setMicPermission(state);
-        // Only auto-start when already granted; otherwise show the in-site Allow prompt
-        if (state === "granted" && !autoStarted) {
-          autoStarted = true;
+        if (state === "granted") {
           void startListening(storedLang, true);
         }
       });

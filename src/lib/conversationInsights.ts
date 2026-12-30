@@ -284,7 +284,10 @@ export function sanitizeMessagesForStorage(messages: ChatMessageRecord[]): ChatM
       role: msg.role,
       content: msg.content.map((part) => {
         if (part.type === "image_url" && part.image_url?.url?.startsWith("data:")) {
-          return { type: "text", text: "[Attached image]" };
+          return {
+            type: "text",
+            text: msg.role === "assistant" ? "[Generated image]" : "[Attached image]",
+          };
         }
         return part.type === "text" && typeof part.text === "string"
           ? { type: "text", text: part.text.slice(0, 12000) }

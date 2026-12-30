@@ -13,7 +13,7 @@ const MAX_TTS_BODY_BYTES = 16 * 1024; // 16 KB
 const MAX_IMAGE_DECODED_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_TEXT_CHARS = 8000;
 const MAX_TTS_CHARS = 1200;
-const ALLOWED_MODES = new Set(["default", "write", "search", "image"]);
+const ALLOWED_MODES = new Set(["default", "write", "search", "image", "code"]);
 const ALLOWED_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const NVIDIA_MODELS = {
   "nemotron-lightning": { id: "nvidia/nemotron-3.5-lightning-30b-a3b", supportsVision: false },
@@ -368,13 +368,23 @@ async function handleChat(req, res) {
   if (think) {
     systemParts.push("Think carefully step-by-step and provide a thorough, well-reasoned answer.");
   }
-  if (mode === "write") {
+  if (built.hasImage) {
+    systemParts.push(
+      "The user attached an image. First answer their request clearly. Then ALWAYS add a section titled '### Detailed Image Prompt' containing a rich, vivid, copy-ready prompt (subject, pose/expression, setting, lighting, color palette, camera/lens/composition, textures, art style, mood, aspect ratio) inside a fenced ```prompt code block so the user can copy it or tap Make it to recreate or edit the image."
+    );
+  }
+  if (mode === "code") {
+    systemParts.push(
+      "The user wants code. Write complete, clean, production-ready, runnable code in properly labeled fenced markdown code blocks (with exact language tags like tsx, python, html, css, js). Include brief setup/run instructions and avoid missing placeholders or TODO stubs."
+    );
+  } else if (mode === "write") {
     systemParts.push("Focus on clear, polished writing, editing, and tone matching.");
   } else if (mode === "search") {
     systemParts.push("Use Google Search grounding for up-to-date facts and cite key sources clearly.");
   } else if (mode === "image") {
-    systemParts.push("The user wants to create an image or sticker. Provide a crisp creative concept and polished generation prompt, and note clearly if direct image rendering is not enabled yet.");
+    systemParts.push("The user wants to create an image or sticker. Provide a short creative concept and put a vivid, ready-to-render prompt inside a fenced ```prompt code block so they can tap Make it to generate it.");
   }
+  systemParts.push("When the user asks for code in any mode, return complete runnable code in labeled fenced code blocks with concise instructions.");
 
   const systemPrompt = systemParts.join(" ");
   const maxOutputTokens = think ? 2048 : 1024;

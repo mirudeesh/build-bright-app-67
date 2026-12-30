@@ -24,9 +24,58 @@ import { buildRecentsRagContext, getStoredRecentsRagEnabled } from "@/lib/recent
 import {
   describeFallbackReason,
   getChatEndpoint,
+  getImageEndpoint,
   getModelOption,
   getStoredModelId,
 } from "@/lib/modelConfig";
+
+const CODE_HINT_RE =
+  /\b(?:html|css|javascript|typescript|react|tsx|jsx|python|java|c\+\+|rust|golang|sql|json|svg|component|slider|carousel|button|navbar|api|script|function|app|website|code|regex)\b/i;
+
+const IMAGE_CREATE_RE =
+  /\b(?:create|generate|make|draw|paint|design|render|sketch)\s+(?:me\s+)?(?:an?\s+|the\s+)?(?:image|picture|photo|logo|sticker|illustration|art|artwork|poster|wallpaper|avatar|icon|drawing|sketch|portrait|banner|thumbnail)\b/i;
+
+const MAKE_IT_RE =
+  /^(?:please\s+|pls\s+|yo\s+)?(?:make\s+it|do\s+it|generate\s+it|create\s+it|render\s+it|draw\s+it|go\s+ahead|yes[,\s]+(?:make|do|create|generate)\s+it|build\s+it)[!.?\s]*$/i;
+
+function extractPromptFromMarkdown(text: string): string | null {
+  const promptBlock = /```(?:prompt|image-prompt)\s*\n([\s\S]*?)```/i.exec(text);
+  if (promptBlock?.[1]?.trim()) {
+    return promptBlock[1].trim();
+  }
+  return null;
+}
+
+function findLatestPromptAndImage(history: Message[]): { prompt: string; image?: string } | null {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const msg = history[i];
+    if (msg.role !== "assistant") continue;
+    const text =
+      typeof msg.content === "string"
+        ? msg.content
+        : msg.content
+            .filter((p) => p.type === "text" && p.text)
+            .map((p) => p.text || "")
+            .join("\n");
+    const prompt = extractPromptFromMarkdown(text);
+    if (prompt) {
+      let refImage: string | undefined;
+      for (let j = i - 1; j >= 0; j--) {
+        const prev = history[j];
+        if (prev.role === "user" && Array.isArray(prev.content)) {
+          const imgPart = prev.content.find((p) => p.type === "image_url" && p.image_url?.url);
+          if (imgPart?.image_url?.url) {
+            refImage = imgPart.image_url.url;
+            break;
+          }
+        }
+        if (prev.role === "user") break;
+      }
+      return { prompt, image: refImage };
+    }
+  }
+  return null;
+}
 
 export type Message = ChatMessageRecord;
 
@@ -135,6 +184,7 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const { toast } = useToast();
 
@@ -296,7 +346,13 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
 
   const sendMessage = async (
     content: string | { text: string; image: string },
-    options?: { think?: boolean; mode?: string }
+    options?: {
+      think?: boolean;
+      mode?: string;
+      fromVoice?: boolean;
+      forceImage?: boolean;
+      referenceImage?: string;
+    }
   ) => {
     let messageContent: Message["content"];
     if (typeof content === "string") {
@@ -349,13 +405,103 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
       upsertConversationState(currentUser.uid, initialRecord);
     }
 
+    const queryText = (typeof content === "string" ? content : content.text || "").trim();
+    const attachedRefImage = typeof content === "string" ? undefined : content.image;
+    const forceMakeItPrompt = options?.mode === "image" && Boolean((options as { forceImage?: boolean })?.forceImage);
+    const isShortMakeIt = MAKE_IT_RE.test(queryText);
+    const previousPromptBundle = isShortMakeIt ? findLatestPromptAndImage(messages) : null;
+    const wantsNaturalImage =
+      !CODE_HINT_RE.test(queryText) &&
+      (options?.mode === "image" || IMAGE_CREATE_RE.test(queryText));
+
+    const shouldGenerateImage =
+      forceMakeItPrompt || Boolean(previousPromptBundle) || wantsNaturalImage;
+
+    const imagePromptText = previousPromptBundle?.prompt || queryText;
+    const imageRefToUse =
+      attachedRefImage ||
+      (options as { referenceImage?: string })?.referenceImage ||
+      previousPromptBundle?.image;
+
+    if (shouldGenerateImage && imagePromptText) {
+      setIsGeneratingImage(true);
+      try {
+        const idToken = await currentUser.getIdToken();
+        const imgResp = await fetch(getImageEndpoint(), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            prompt: imagePromptText,
+            ...(imageRefToUse ? { image: imageRefToUse } : {}),
+          }),
+        });
+
+        if (imgResp.ok) {
+          const imgData = (await imgResp.json()) as {
+            mimeType?: string;
+            data?: string;
+            text?: string;
+          };
+          if (imgData?.data) {
+            const mime = imgData.mimeType || "image/png";
+            const dataUrl = `data:${mime};base64,${imgData.data}`;
+            const caption = imgData.text?.trim()
+              ? imgData.text.trim()
+              : "Here is your generated image.";
+            const assistantMsg: Message = {
+              role: "assistant",
+              content: [
+                { type: "text", text: caption },
+                { type: "image_url", image_url: { url: dataUrl } },
+              ],
+            };
+            const finalMessages: Message[] = [...nextHistory, assistantMsg];
+            setMessages(finalMessages);
+            if (!isIncognito) {
+              const finalInsights = computeConversationInsights(
+                finalMessages,
+                existing?.topic,
+                existing?.customTitle
+              );
+              const finalRecord: ConversationRecord = {
+                id: convId,
+                ...finalInsights,
+                customTitle: existing?.customTitle || false,
+                messages: finalMessages,
+                createdAt,
+                updatedAt: Date.now(),
+              };
+              upsertConversationState(currentUser.uid, finalRecord);
+              void persistConversationToFirestore(currentUser.uid, finalRecord);
+            }
+            setIsLoading(false);
+            return;
+          }
+        } else {
+          const errBody = await imgResp.json().catch(() => ({}));
+          toast({
+            description:
+              errBody.error || "Image renderer is busy — generating a detailed prompt instead.",
+          });
+        }
+      } catch {
+        toast({
+          description: "Could not render image right now — generating a detailed prompt instead.",
+        });
+      } finally {
+        setIsGeneratingImage(false);
+      }
+    }
+
     try {
       const chatEndpoint = getChatEndpoint();
       const idToken = await currentUser.getIdToken();
       const selectedModelId = getStoredModelId();
       const selectedModel = getModelOption(selectedModelId);
 
-      const queryText = typeof content === "string" ? content : content.text || "";
       let outgoingMessages: Message[] = nextHistory;
       if (!isIncognito && getStoredRecentsRagEnabled() && conversationsRef.current.length > 0) {
         const ragBundle = buildRecentsRagContext(conversationsRef.current, queryText, convId);
@@ -531,6 +677,7 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
     messages,
     sendMessage,
     isLoading,
+    isGeneratingImage,
     historyLoading,
     startNewChat,
     selectConversation,

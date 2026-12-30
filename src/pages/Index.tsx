@@ -18,12 +18,13 @@ import {
   setStoredVoiceLanguage,
 } from "@/lib/voiceConfig";
 import { speakWithNeuralVoice, stopAllSpeech, unlockAudioPlayback } from "@/lib/ttsClient";
+import { requestMicrophonePermission, type MicPermissionState } from "@/lib/microphone";
 import {
   CURRENT_TERMS_VERSION,
   getLocalTermsAccepted,
   setLocalTermsAccepted,
 } from "@/lib/legal";
-import { Trash2, PanelLeft, Ghost, Volume2, Square, Play } from "lucide-react";
+import { Trash2, PanelLeft, Ghost, Volume2, Square, Play, Sparkles } from "lucide-react";
 import liquenoLogo from "@/assets/liqueno-logo.png";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
@@ -48,6 +49,7 @@ const Index = () => {
     messages,
     sendMessage,
     isLoading,
+    isGeneratingImage,
     startNewChat,
     selectConversation,
     renameConversation,
@@ -64,12 +66,20 @@ const Index = () => {
   } | null>(null);
   const [termsStatus, setTermsStatus] = useState<"checking" | "accepted" | "required">("checking");
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [micPermPromise, setMicPermPromise] = useState<Promise<MicPermissionState> | null>(null);
   const [composerMode, setComposerMode] = useState<ComposerMode>("default");
   const [inlineSpeaking, setInlineSpeaking] = useState(false);
   const [blockedInlineReply, setBlockedInlineReply] = useState<string | null>(null);
   const pendingVoiceReplyRef = useRef(false);
   const voiceReplyBaselineRef = useRef(0);
   const wasLoadingVoiceRef = useRef(false);
+
+  // Trigger audio unlock AND native mic permission request directly inside the user click gesture
+  const handleOpenVoiceAssistant = () => {
+    unlockAudioPlayback();
+    setMicPermPromise(requestMicrophonePermission());
+    setVoiceOpen(true);
+  };
 
   const assistantMessageCount = messages.filter((m) => m.role === "assistant").length;
   const latestAssistantMessage = (() => {
@@ -139,7 +149,13 @@ const Index = () => {
 
   const handleChatSend = (
     message: string | { text: string; image: string },
-    options?: { think?: boolean; mode?: ComposerMode; fromVoice?: boolean }
+    options?: {
+      think?: boolean;
+      mode?: ComposerMode;
+      fromVoice?: boolean;
+      forceImage?: boolean;
+      referenceImage?: string;
+    }
   ) => {
     if (options?.fromVoice && !voiceOpen) {
       unlockAudioPlayback();
@@ -153,6 +169,15 @@ const Index = () => {
       setBlockedInlineReply(null);
     }
     void sendMessage(message, options);
+  };
+
+  const handleMakeIt = (prompt: string, referenceImage?: string) => {
+    if (isLoading) return;
+    handleChatSend(prompt, {
+      mode: "image",
+      forceImage: true,
+      referenceImage,
+    });
   };
 
   // Desktop opens sidebar by default; mobile starts collapsed as a slide-over drawer
@@ -358,10 +383,7 @@ const Index = () => {
           setComposerMode("default");
         }}
         onCreateWithMode={handleCreateWithMode}
-        onOpenVoiceAssistant={() => {
-                  unlockAudioPlayback();
-                  setVoiceOpen(true);
-                }}
+        onOpenVoiceAssistant={handleOpenVoiceAssistant}
         onSendStarterPrompt={handleSendStarter}
         onRenameConversation={(id, topic) => void renameConversation(id, topic)}
         onDeleteConversation={(id) => void deleteConversation(id)}
@@ -456,10 +478,7 @@ const Index = () => {
               <WelcomeScreen
                 onSend={handleChatSend}
                 disabled={isLoading}
-                onOpenVoiceAssistant={() => {
-                  unlockAudioPlayback();
-                  setVoiceOpen(true);
-                }}
+                onOpenVoiceAssistant={handleOpenVoiceAssistant}
                 activeMode={composerMode}
                 onModeChange={setComposerMode}
               />
@@ -467,6 +486,7 @@ const Index = () => {
               <div className="space-y-4">
                 {messages.map((message, index) => {
                   let promptText: string | undefined;
+                  let referenceImage: string | undefined;
                   if (message.role === "assistant" && index > 0) {
                     const prev = messages[index - 1];
                     if (prev?.role === "user") {
@@ -477,6 +497,12 @@ const Index = () => {
                               .filter((p) => p.type === "text" && p.text)
                               .map((p) => p.text || "")
                               .join(" ");
+                      if (Array.isArray(prev.content)) {
+                        const imgPart = prev.content.find(
+                          (p) => p.type === "image_url" && p.image_url?.url
+                        );
+                        referenceImage = imgPart?.image_url?.url;
+                      }
                     }
                   }
                   return (
@@ -485,6 +511,8 @@ const Index = () => {
                       role={message.role}
                       content={message.content}
                       promptText={promptText}
+                      referenceImage={referenceImage}
+                      onMakeIt={handleMakeIt}
                       userAvatarUrl={avatarSrc}
                       userName={displayName}
                       highlightsEnabled={false}
@@ -499,20 +527,27 @@ const Index = () => {
                         className="h-8 w-8 rounded-full animate-pulse"
                       />
                       <div className="bg-muted rounded-2xl px-4 py-3">
-                        <div className="flex gap-1">
-                          <div
-                            className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce"
-                            style={{ animationDelay: "0ms" }}
-                          />
-                          <div
-                            className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce"
-                            style={{ animationDelay: "150ms" }}
-                          />
-                          <div
-                            className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce"
-                            style={{ animationDelay: "300ms" }}
-                          />
-                        </div>
+                        {isGeneratingImage ? (
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <Sparkles className="h-3.5 w-3.5 text-blue-500 animate-pulse" />
+                            <span>Creating your image...</span>
+                          </div>
+                        ) : (
+                          <div className="flex gap-1">
+                            <div
+                              className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce"
+                              style={{ animationDelay: "0ms" }}
+                            />
+                            <div
+                              className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce"
+                              style={{ animationDelay: "150ms" }}
+                            />
+                            <div
+                              className="h-2 w-2 bg-muted-foreground/40 rounded-full animate-bounce"
+                              style={{ animationDelay: "300ms" }}
+                            />
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -561,10 +596,7 @@ const Index = () => {
                 disabled={isLoading}
                 activeMode={composerMode}
                 onModeChange={setComposerMode}
-                onOpenVoiceAssistant={() => {
-                  unlockAudioPlayback();
-                  setVoiceOpen(true);
-                }}
+                onOpenVoiceAssistant={handleOpenVoiceAssistant}
               />
             </div>
           </div>
@@ -573,11 +605,15 @@ const Index = () => {
 
       <VoiceAssistantModal
         open={voiceOpen}
-        onOpenChange={setVoiceOpen}
+        onOpenChange={(next) => {
+          setVoiceOpen(next);
+          if (!next) setMicPermPromise(null);
+        }}
         onSendTranscript={(text) => void sendMessage(text)}
         latestAssistantMessage={latestAssistantMessage}
         assistantMessageCount={assistantMessageCount}
         isThinking={isLoading}
+        micPermissionRequest={micPermPromise}
       />
     </div>
   );
