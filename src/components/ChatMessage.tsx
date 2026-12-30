@@ -1,7 +1,7 @@
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
-import { Bot, User, Copy, Check, Volume2, Square } from "lucide-react";
+import { Bot, User, Copy, Check, Volume2, Square, ThumbsUp, ThumbsDown, Share2 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -79,6 +79,7 @@ const ChatMessage = ({
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [feedback, setFeedback] = useState<"up" | "down" | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const highlightRegex = useMemo(() => {
@@ -89,16 +90,18 @@ const ChatMessage = ({
 
   const focusedLower = focusedKeyword ? focusedKeyword.toLowerCase() : null;
 
+  const getPlainText = () =>
+    typeof content === "string"
+      ? content
+      : content.map((c) => (c.type === "text" ? c.text || "" : "")).join(" ");
+
   const handleToggleSpeak = async () => {
     if (speaking) {
       stopAllSpeech();
       setSpeaking(false);
       return;
     }
-    const textContent =
-      typeof content === "string"
-        ? content
-        : content.map((c) => (c.type === "text" ? c.text || "" : "")).join(" ");
+    const textContent = getPlainText();
     if (!textContent.trim()) return;
     unlockAudioPlayback();
     const defaultLang = getStoredVoiceLanguage();
@@ -118,10 +121,7 @@ const ChatMessage = ({
 
   const handleCopy = async () => {
     try {
-      const textContent =
-        typeof content === "string"
-          ? content
-          : content.find((c) => c.type === "text")?.text || "";
+      const textContent = getPlainText();
       await navigator.clipboard.writeText(textContent);
       setCopied(true);
       toast({
@@ -133,6 +133,42 @@ const ChatMessage = ({
         description: "Failed to copy message",
         variant: "destructive",
       });
+    }
+  };
+
+  const handleFeedback = (next: "up" | "down") => {
+    setFeedback((prev) => {
+      const updated = prev === next ? null : next;
+      if (updated === "up") {
+        toast({ description: "Thanks for the positive feedback!" });
+      } else if (updated === "down") {
+        toast({ description: "Thanks — we'll use this to improve replies." });
+      }
+      return updated;
+    });
+  };
+
+  const handleShare = async () => {
+    const textContent = getPlainText().trim();
+    if (!textContent) return;
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({
+          title: "Liqueno",
+          text: textContent,
+        });
+        return;
+      }
+      await navigator.clipboard.writeText(textContent);
+      toast({ description: "Reply copied to share" });
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") return;
+      try {
+        await navigator.clipboard.writeText(textContent);
+        toast({ description: "Reply copied to share" });
+      } catch {
+        toast({ description: "Unable to share this message", variant: "destructive" });
+      }
     }
   };
 
@@ -376,33 +412,81 @@ const ChatMessage = ({
         </div>
 
         {!isUser && (
-          <div className="absolute -top-2 -right-2 flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+          <div className="mt-1.5 flex items-center gap-0.5 pl-0.5">
             <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Copy message"
+              title="Copy"
+              className="h-8 w-8 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted/60"
+              onClick={handleCopy}
+            >
+              {copied ? (
+                <Check className="h-4 w-4 text-green-500" />
+              ) : (
+                <Copy className="h-4 w-4" />
+              )}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Good response"
+              aria-pressed={feedback === "up"}
+              title="Like"
+              className={`h-8 w-8 rounded-full hover:bg-muted/60 ${
+                feedback === "up"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => handleFeedback("up")}
+            >
+              <ThumbsUp className={`h-4 w-4 ${feedback === "up" ? "fill-current" : ""}`} />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Bad response"
+              aria-pressed={feedback === "down"}
+              title="Dislike"
+              className={`h-8 w-8 rounded-full hover:bg-muted/60 ${
+                feedback === "down"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => handleFeedback("down")}
+            >
+              <ThumbsDown className={`h-4 w-4 ${feedback === "down" ? "fill-current" : ""}`} />
+            </Button>
+            <Button
+              type="button"
               variant="ghost"
               size="icon"
               aria-label={speaking ? "Stop reading message" : "Read message aloud"}
               title={speaking ? "Stop reading" : "Listen with your selected voice"}
-              className="h-7 w-7 bg-background border border-border shadow-sm hover:bg-accent"
+              className={`h-8 w-8 rounded-full hover:bg-muted/60 ${
+                speaking ? "text-blue-500" : "text-muted-foreground hover:text-foreground"
+              }`}
               onClick={() => void handleToggleSpeak()}
             >
               {speaking ? (
-                <Square className="h-3 w-3 fill-current text-blue-500" />
+                <Square className="h-3.5 w-3.5 fill-current" />
               ) : (
-                <Volume2 className="h-3.5 w-3.5" />
+                <Volume2 className="h-4 w-4" />
               )}
             </Button>
             <Button
+              type="button"
               variant="ghost"
               size="icon"
-              aria-label="Copy message"
-              className="h-7 w-7 bg-background border border-border shadow-sm hover:bg-accent"
-              onClick={handleCopy}
+              aria-label="Share message"
+              title="Share"
+              className="h-8 w-8 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted/60"
+              onClick={() => void handleShare()}
             >
-              {copied ? (
-                <Check className="h-3.5 w-3.5 text-green-500" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
+              <Share2 className="h-4 w-4" />
             </Button>
           </div>
         )}
