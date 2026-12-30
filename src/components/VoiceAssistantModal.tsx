@@ -45,6 +45,12 @@ import {
   unlockAudioPlayback,
   type TtsPlaybackProvider,
 } from "@/lib/ttsClient";
+import {
+  getMicrophonePermissionState,
+  MIC_BLOCKED_HINT,
+  requestMicrophonePermission,
+  type MicPermissionState,
+} from "@/lib/microphone";
 
 export type VoicePreset = VoicePresetMeta;
 export { VOICE_PRESETS };
@@ -109,6 +115,7 @@ const VoiceAssistantModal = ({
   const [transcript, setTranscript] = useState("");
   const [lastReplyText, setLastReplyText] = useState("");
   const [autoplayBlockedText, setAutoplayBlockedText] = useState<string | null>(null);
+  const [micPermission, setMicPermission] = useState<MicPermissionState>("prompt");
   const [speechSupported, setSpeechSupported] = useState(true);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -211,7 +218,7 @@ const VoiceAssistantModal = ({
   }, []);
 
   const startListening = useCallback(
-    (langOverride?: string) => {
+    async (langOverride?: string, skipPermissionPrompt = false) => {
       const SpeechCtor =
         typeof window !== "undefined"
           ? (window as Window & {
@@ -238,6 +245,21 @@ const VoiceAssistantModal = ({
       finalTranscriptRef.current = "";
       setTranscript("");
       setAutoplayBlockedText(null);
+
+      if (!skipPermissionPrompt) {
+        const perm = await requestMicrophonePermission();
+        setMicPermission(perm);
+        if (perm === "denied") {
+          return;
+        }
+        if (perm === "unavailable") {
+          toast({
+            description: "No microphone detected on this device.",
+            variant: "destructive",
+          });
+          return;
+        }
+      }
 
       const langOpt = getVoiceLanguageOption(langOverride ?? listeningLangCode);
 
@@ -266,11 +288,8 @@ const VoiceAssistantModal = ({
 
         recognition.onerror = (event) => {
           setIsListening(false);
-          if (event.error === "not-allowed") {
-            toast({
-              description: "Microphone permission blocked. Allow mic access in your browser.",
-              variant: "destructive",
-            });
+          if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+            setMicPermission("denied");
           }
         };
 
@@ -301,7 +320,7 @@ const VoiceAssistantModal = ({
     [assistantMessageCount, autoDetect, defaultLangCode, listeningLangCode, onSendTranscript, stopListening, stopSpeaking, toast]
   );
 
-  // Sync latest Settings preferences and start listening whenever modal opens
+  // Sync latest Settings preferences and check mic state whenever modal opens
   useEffect(() => {
     if (open) {
       const storedLang = getStoredVoiceLanguage();
@@ -326,8 +345,20 @@ const VoiceAssistantModal = ({
       setTranscript("");
       setLastReplyText("");
       setAutoplayBlockedText(null);
-      const timer = setTimeout(() => startListening(storedLang), 250);
-      return () => clearTimeout(timer);
+
+      let cancelled = false;
+      void getMicrophonePermissionState().then((state) => {
+        if (cancelled) return;
+        setMicPermission(state);
+        // Only auto-start when already granted; otherwise wait for user tap so browser prompts cleanly
+        if (state === "granted") {
+          void startListening(storedLang, true);
+        }
+      });
+
+      return () => {
+        cancelled = true;
+      };
     }
     stopListening();
     stopSpeaking();
@@ -382,23 +413,27 @@ const VoiceAssistantModal = ({
         ? "Thinking..."
         : isListening
           ? `Listening (${activeListeningLang.label}${autoDetect ? " · Auto-detect" : ""})...`
-          : speechSupported
-            ? "Tap the mic to speak"
-            : "Speech input unavailable in this browser";
+          : !speechSupported
+            ? "Speech input unavailable in this browser"
+            : micPermission === "denied"
+              ? "Microphone access blocked"
+              : micPermission === "prompt"
+                ? "Tap below to allow microphone & talk"
+                : "Tap the mic to speak";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md border-border bg-card">
-        <DialogHeader className="text-center sm:text-center">
-          <DialogTitle className="flex items-center justify-center gap-2 text-lg">
-            <AudioWaveform className="h-5 w-5 text-blue-500" />
-            Liqueno Voice Assistant
+      <DialogContent className="w-[calc(100%-1.5rem)] max-w-md rounded-2xl border-border bg-card p-4 sm:p-6 overflow-x-hidden">
+        <DialogHeader className="text-center sm:text-center px-6">
+          <DialogTitle className="flex items-center justify-center gap-2 text-base sm:text-lg leading-snug">
+            <AudioWaveform className="h-5 w-5 shrink-0 text-blue-500" />
+            <span>Liqueno Voice Assistant</span>
           </DialogTitle>
-          <DialogDescription>{statusLabel}</DialogDescription>
+          <DialogDescription className="text-xs sm:text-sm">{statusLabel}</DialogDescription>
         </DialogHeader>
 
         {/* Animated orb */}
-        <div className="flex flex-col items-center justify-center py-3 gap-3">
+        <div className="flex flex-col items-center justify-center py-2 sm:py-3 gap-3 w-full min-w-0">
           <button
             type="button"
             onClick={
@@ -406,10 +441,10 @@ const VoiceAssistantModal = ({
                 ? stopSpeaking
                 : isListening
                   ? stopListening
-                  : () => startListening()
+                  : () => void startListening()
             }
             aria-label={isSpeaking ? "Stop speaking" : isListening ? "Stop listening" : "Start listening"}
-            className={`relative h-28 w-28 rounded-full bg-gradient-to-br ${activePreset.accent} shadow-lg flex items-center justify-center transition-transform hover:scale-105 active:scale-95 ${
+            className={`relative h-24 w-24 sm:h-28 sm:w-28 rounded-full bg-gradient-to-br ${activePreset.accent} shadow-lg flex items-center justify-center transition-transform hover:scale-105 active:scale-95 ${
               isListening || isSpeaking ? "animate-pulse" : ""
             }`}
           >
@@ -420,21 +455,51 @@ const VoiceAssistantModal = ({
             )}
             <span className="relative text-white">
               {isSpeaking ? (
-                <Square className="h-9 w-9 fill-current" />
+                <Square className="h-8 w-8 sm:h-9 sm:w-9 fill-current" />
               ) : isListening ? (
-                <Mic className="h-10 w-10" />
+                <Mic className="h-9 w-9 sm:h-10 sm:w-10" />
               ) : (
-                <AudioWaveform className="h-10 w-10" />
+                <AudioWaveform className="h-9 w-9 sm:h-10 sm:w-10" />
               )}
             </span>
           </button>
 
+          {micPermission === "denied" && (
+            <div className="w-full rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-center space-y-2">
+              <p className="text-xs text-destructive leading-relaxed">
+                <strong>Microphone blocked.</strong> {MIC_BLOCKED_HINT}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                className="h-7 px-3 text-xs rounded-full gap-1.5"
+                onClick={() => void startListening()}
+              >
+                <Mic className="h-3.5 w-3.5" />
+                Retry Mic
+              </Button>
+            </div>
+          )}
+
+          {micPermission === "prompt" && !isListening && !isSpeaking && !isThinking && speechSupported && (
+            <Button
+              type="button"
+              size="sm"
+              className="rounded-full gap-1.5 bg-blue-600 hover:bg-blue-700 text-white"
+              onClick={() => void startListening()}
+            >
+              <Mic className="h-3.5 w-3.5" />
+              Allow Microphone &amp; Talk
+            </Button>
+          )}
+
           {/* Compact spoken language + auto-detect indicator */}
-          <div className="flex items-center justify-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5">
-              <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+          <div className="flex flex-wrap items-center justify-center gap-2 w-full min-w-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               <Select value={listeningLangCode} onValueChange={handleListeningLanguageChange}>
-                <SelectTrigger className="h-7 text-xs w-[145px]">
+                <SelectTrigger className="h-7 text-xs w-[130px] sm:w-[145px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent className="max-h-56">
@@ -447,20 +512,20 @@ const VoiceAssistantModal = ({
               </Select>
             </div>
             {autoDetect && (
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 font-medium">
+              <span className="max-w-full truncate text-[11px] px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 font-medium">
                 {detectedOption && detectedOption.code !== activeDefaultLang.code
                   ? `Detected: ${detectedOption.label}`
-                  : `Auto-detect · Default ${activeDefaultLang.label}`}
+                  : `Auto-detect · ${activeDefaultLang.label}`}
               </span>
             )}
           </div>
 
           {transcript ? (
-            <p className="text-sm text-center text-foreground max-w-sm px-3 py-2 rounded-lg bg-muted/60">
+            <p className="w-full text-sm text-center text-foreground px-3 py-2 rounded-lg bg-muted/60 break-words">
               &ldquo;{transcript}&rdquo;
             </p>
           ) : (
-            <p className="text-xs text-muted-foreground text-center">
+            <p className="text-xs text-muted-foreground text-center px-1">
               {isListening
                 ? `Speak in ${activeListeningLang.label} or switch language above — replies speak back in the same language.`
                 : `Selected voice: ${activePreset.name} · Default language: ${activeDefaultLang.label}`}
@@ -480,19 +545,19 @@ const VoiceAssistantModal = ({
           )}
 
           {lastReplyText && (
-            <div className="w-full max-w-sm max-h-28 overflow-y-auto rounded-lg border border-border/70 bg-background/60 px-3 py-2 text-xs text-muted-foreground leading-relaxed text-left">
+            <div className="w-full max-h-28 overflow-y-auto rounded-lg border border-border/70 bg-background/60 px-3 py-2 text-xs text-muted-foreground leading-relaxed text-left break-words">
               {lastReplyText}
             </div>
           )}
         </div>
 
         {/* Locked voice indicator (change only in Settings) */}
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-muted/40 px-3 py-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/40 px-3 py-2.5 w-full min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <span
               className={`h-7 w-7 shrink-0 rounded-full bg-gradient-to-br ${activePreset.accent}`}
             />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-sm font-medium leading-tight truncate">
                 {activePreset.name}
               </div>
@@ -501,7 +566,7 @@ const VoiceAssistantModal = ({
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1 shrink-0 ml-auto">
             <Button
               type="button"
               variant="ghost"
@@ -536,13 +601,13 @@ const VoiceAssistantModal = ({
         </div>
 
         {/* Bottom controls */}
-        <div className="flex items-center justify-center gap-3 pt-2">
+        <div className="flex items-center justify-center gap-3 pt-1">
           <Button
             type="button"
             variant={isListening ? "destructive" : "default"}
             size="icon"
             className="h-11 w-11 rounded-full"
-            onClick={isListening ? stopListening : () => startListening()}
+            onClick={isListening ? stopListening : () => void startListening()}
             aria-label={isListening ? "Stop mic" : "Start mic"}
           >
             {isListening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}

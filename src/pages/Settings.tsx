@@ -5,7 +5,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, Square, KeyRound, Cpu, Sparkles, Activity, Loader2, Smartphone, Download, CheckCircle2 } from "lucide-react";
+import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, Square, KeyRound, Cpu, Sparkles, Activity, Loader2, Smartphone, Download, CheckCircle2, Mic } from "lucide-react";
 import { usePwaInstall } from "@/hooks/usePwaInstall";
 import {
   DEFAULT_VOICE_LANGUAGE,
@@ -36,6 +36,12 @@ import {
   unlockAudioPlayback,
   type TtsPlaybackProvider,
 } from "@/lib/ttsClient";
+import {
+  getMicrophonePermissionState,
+  MIC_BLOCKED_HINT,
+  requestMicrophonePermission,
+  type MicPermissionState,
+} from "@/lib/microphone";
 import { getStoredRecentsRagEnabled, setStoredRecentsRagEnabled } from "@/lib/recentsRag";
 import { HoldToDeleteButton } from "@/components/HoldToDeleteButton";
 import PasswordStrengthIndicator from "@/components/PasswordStrengthIndicator";
@@ -92,6 +98,7 @@ const Settings = () => {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [isTestingVoice, setIsTestingVoice] = useState(false);
   const [lastTtsProvider, setLastTtsProvider] = useState<TtsPlaybackProvider | null>(null);
+  const [micPermission, setMicPermission] = useState<MicPermissionState>("prompt");
   const [autoDetectVoice, setAutoDetectVoice] = useState<boolean>(getStoredVoiceAutoDetect);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -106,6 +113,9 @@ const Settings = () => {
     let active = true;
     void fetchProviderStatus().then((status) => {
       if (active && status) setProviders(status);
+    });
+    void getMicrophonePermissionState().then((state) => {
+      if (active) setMicPermission(state);
     });
     return () => {
       active = false;
@@ -791,6 +801,60 @@ const Settings = () => {
                 </Select>
               </div>
             )}
+
+            <Separator />
+
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="space-y-0.5 min-w-0 flex-1">
+                <Label className="flex items-center gap-1.5">
+                  <Mic className="h-4 w-4 text-muted-foreground" />
+                  Microphone access
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  {micPermission === "granted"
+                    ? "Allowed — ready for Voice Assistant and voice input."
+                    : micPermission === "denied"
+                      ? `Blocked. ${MIC_BLOCKED_HINT}`
+                      : "Allow microphone access so you can talk to Liqueno on web and mobile app."}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant={micPermission === "granted" ? "secondary" : "outline"}
+                size="sm"
+                className="h-8 text-xs shrink-0 gap-1.5"
+                onClick={() => {
+                  void requestMicrophonePermission().then((state) => {
+                    setMicPermission(state);
+                    if (state === "granted") {
+                      toast({ description: "Microphone enabled! You can talk to Liqueno now." });
+                    } else if (state === "denied") {
+                      toast({
+                        description: `Microphone blocked. ${MIC_BLOCKED_HINT}`,
+                        variant: "destructive",
+                      });
+                    } else {
+                      toast({
+                        description: "No microphone detected on this device.",
+                        variant: "destructive",
+                      });
+                    }
+                  });
+                }}
+              >
+                {micPermission === "granted" ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                    Allowed
+                  </>
+                ) : (
+                  <>
+                    <Mic className="h-3.5 w-3.5" />
+                    {micPermission === "denied" ? "Retry" : "Allow Mic"}
+                  </>
+                )}
+              </Button>
+            </div>
 
             <Separator />
 

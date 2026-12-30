@@ -25,6 +25,7 @@ import { useToast } from "@/hooks/use-toast";
 import { validateImageFile } from "@/lib/imageValidation";
 import { getStoredVoiceLanguage, getVoiceLanguageOption } from "@/lib/voiceConfig";
 import { unlockAudioPlayback } from "@/lib/ttsClient";
+import { MIC_BLOCKED_HINT, requestMicrophonePermission } from "@/lib/microphone";
 
 export type ComposerMode = "default" | "think" | "image" | "write" | "search";
 
@@ -168,7 +169,7 @@ const ChatInput = ({
     }
   };
 
-  const handleVoiceToggle = () => {
+  const handleVoiceToggle = async () => {
     if (disabled) return;
     unlockAudioPlayback();
 
@@ -182,6 +183,22 @@ const ChatInput = ({
     if (isListening) {
       recognitionRef.current?.stop();
       setIsListening(false);
+      return;
+    }
+
+    const micPerm = await requestMicrophonePermission();
+    if (micPerm === "denied") {
+      toast({
+        description: `Microphone permission blocked. ${MIC_BLOCKED_HINT}`,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (micPerm === "unavailable") {
+      toast({
+        description: "No microphone detected on this device.",
+        variant: "destructive",
+      });
       return;
     }
 
@@ -209,7 +226,12 @@ const ChatInput = ({
 
       recognition.onerror = (event) => {
         setIsListening(false);
-        if (event.error !== "no-speech" && event.error !== "aborted") {
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+          toast({
+            description: `Microphone permission blocked. ${MIC_BLOCKED_HINT}`,
+            variant: "destructive",
+          });
+        } else if (event.error !== "no-speech" && event.error !== "aborted") {
           toast({
             description: "Microphone access failed. Check browser permissions.",
             variant: "destructive",
