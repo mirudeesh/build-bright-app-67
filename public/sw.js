@@ -1,4 +1,4 @@
-const CACHE_NAME = "liqueno-app-v1";
+const CACHE_NAME = "liqueno-app-v2";
 const OFFLINE_URL = "/offline.html";
 const PRECACHE_URLS = [
   OFFLINE_URL,

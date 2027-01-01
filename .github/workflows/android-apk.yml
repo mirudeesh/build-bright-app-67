@@ -65,9 +65,11 @@ jobs:
             Direct download for Liqueno Android APK **v${{ steps.version.outputs.name }}**.
 
             ### What's included
+            - New **Liquid Wave** app icon & brand logo (no letter L).
+            - Added **Qwen 4 35B-A3B** model via NVIDIA NIM (vision, coding, reasoning & 1M context).
             - Fixed **Continue with Google** inside the Android APK via secure Chrome Custom Tab + PKCE handoff.
             - Runtime microphone permission request (`RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS`) on launch + Android 11+ speech recognition query.
-            - Synced with latest live features on `https://liqueno.cloud.run` (image generation, Write code mode, detailed image prompts + Make it button, auto-spoken voice replies, and auto-mic prompt).
+            - Synced with latest live features on `https://liqueno.cloud.run`.
 
             ### How to install
             1. Tap **liqueno-v${{ steps.version.outputs.name }}.apk** below to download it directly to your Android phone.
