@@ -850,6 +850,154 @@ async function proxyFirebaseAuth(req, res, rawUrl) {
   }
 }
 
+const SITE_ORIGIN = "https://liqueno.cloud.run";
+
+const SEO_ROUTES = {
+  "/": {
+    title: "Liqueno",
+    description:
+      "Use Liqueno to answer questions, write code, generate images, chat by voice, and remember past conversations — all in one place. Founded by Mirudeesh.",
+    heading: "Liqueno — AI Assistant, Voice Chat, Code & Image Creation",
+    body: "Use Liqueno to answer questions, write runnable code, generate images, analyze uploaded photos with detailed prompts, chat by voice in your language, and search past conversations with Recents Memory (RAG). Founded and developed by Mirudeesh.",
+  },
+  "/overview": {
+    title: "Liqueno — Overview",
+    description:
+      "Explore Liqueno's features: fast AI answers, neural voice assistant, image generation, code writing, Recents Memory (RAG), and Incognito Chat.",
+    heading: "Liqueno Overview",
+    body: "Liqueno combines fast AI chat (Gemini and NVIDIA Nemotron), lifelike neural voice replies with auto language detection, real image creation, detailed prompts for uploaded images, complete code generation, Recents Memory (RAG), and Incognito Chat. Designed and developed by Mirudeesh.",
+  },
+  "/auth": {
+    title: "Log in or sign up — Liqueno",
+    description:
+      "Sign in or create your free Liqueno account to start chatting with AI, using Voice Assistant, generating images, and writing code.",
+    heading: "Log in or sign up to Liqueno",
+    body: "Access your Liqueno account to chat with AI, save Recents, use Voice Assistant, generate images, and write code.",
+  },
+  "/privacy": {
+    title: "Privacy Policy — Liqueno",
+    description:
+      "Learn how Liqueno collects, protects, and handles your account, chat history, and voice data.",
+    heading: "Liqueno Privacy Policy",
+    body: "Read how Liqueno handles account authentication, chat history, Incognito mode, microphone permissions, and data protection.",
+  },
+  "/terms": {
+    title: "Terms of Service — Liqueno",
+    description:
+      "Read the Terms of Service governing your use of Liqueno AI chat, voice, image generation, and code tools.",
+    heading: "Liqueno Terms of Service",
+    body: "Review the terms and acceptable use policies for Liqueno services provided by Mirudeesh.",
+  },
+  "/cookies": {
+    title: "Cookies Policy — Liqueno",
+    description:
+      "Information about essential cookies and local storage used by Liqueno for sign-in, theme, voice, and model preferences.",
+    heading: "Liqueno Cookies Policy",
+    body: "Details about essential authentication cookies and local preferences saved in your browser by Liqueno.",
+  },
+  "/copyright": {
+    title: "Copyright Notice — Liqueno",
+    description:
+      "Brand, logo, and intellectual property ownership notice for Liqueno.",
+    heading: "Liqueno Copyright Notice",
+    body: "All Liqueno branding, logos, interface design, and original assets are protected by copyright. Owned by Mirudeesh.",
+  },
+};
+
+const NOINDEX_PREFIXES = ["/admin", "/settings", "/profile", "/onboarding", "/shared/"];
+
+let cachedIndexTemplate = null;
+let cachedIndexMtime = 0;
+
+function getIndexTemplate() {
+  const stats = fs.statSync(INDEX_FILE);
+  if (!cachedIndexTemplate || stats.mtimeMs !== cachedIndexMtime) {
+    cachedIndexTemplate = fs.readFileSync(INDEX_FILE, "utf8");
+    cachedIndexMtime = stats.mtimeMs;
+  }
+  return cachedIndexTemplate;
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function sendSpaHtml(req, res, pathname) {
+  try {
+    const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : "/";
+    const isNoIndex = NOINDEX_PREFIXES.some(
+      (prefix) => cleanPath === prefix || cleanPath.startsWith(prefix)
+    );
+    const meta = SEO_ROUTES[cleanPath];
+    const canonicalUrl = `${SITE_ORIGIN}${cleanPath === "/" ? "/" : cleanPath}`;
+    let html = getIndexTemplate();
+
+    if (isNoIndex) {
+      html = html.replace(
+        /<meta name="robots" content="[^"]*"\s*\/?>/i,
+        '<meta name="robots" content="noindex, nofollow" />'
+      );
+    } else if (meta) {
+      const t = escapeHtml(meta.title);
+      const d = escapeHtml(meta.description);
+      const u = escapeHtml(canonicalUrl);
+      html = html
+        .replace(/<title>[\s\S]*?<\/title>/i, `<title>${t}</title>`)
+        .replace(
+          /<meta name="description" content="[^"]*"\s*\/?>/i,
+          `<meta name="description" content="${d}" />`
+        )
+        .replace(
+          /<link rel="canonical" href="[^"]*"\s*\/?>/i,
+          `<link rel="canonical" href="${u}" />`
+        )
+        .replace(
+          /<meta property="og:url" content="[^"]*"\s*\/?>/i,
+          `<meta property="og:url" content="${u}" />`
+        )
+        .replace(
+          /<meta property="og:title" content="[^"]*"\s*\/?>/i,
+          `<meta property="og:title" content="${t}" />`
+        )
+        .replace(
+          /<meta property="og:description" content="[^"]*"\s*\/?>/i,
+          `<meta property="og:description" content="${d}" />`
+        )
+        .replace(
+          /<meta name="twitter:title" content="[^"]*"\s*\/?>/i,
+          `<meta name="twitter:title" content="${t}" />`
+        )
+        .replace(
+          /<meta name="twitter:description" content="[^"]*"\s*\/?>/i,
+          `<meta name="twitter:description" content="${d}" />`
+        )
+        .replace(
+          '<div id="root"></div>',
+          `<div id="root"><main style="min-height:100vh;background:#1d2021;color:#e4e4e7;font-family:Inter,system-ui,sans-serif;padding:2rem;max-width:48rem;margin:0 auto;"><h1>${escapeHtml(meta.heading)}</h1><p>${escapeHtml(meta.body)}</p><nav aria-label="Liqueno navigation"><a href="${SITE_ORIGIN}/overview" style="color:#818cf8;margin-right:1rem;">Overview</a><a href="${SITE_ORIGIN}/auth" style="color:#818cf8;margin-right:1rem;">Log in or sign up</a><a href="${SITE_ORIGIN}/privacy" style="color:#818cf8;margin-right:1rem;">Privacy</a><a href="${SITE_ORIGIN}/terms" style="color:#818cf8;margin-right:1rem;">Terms</a><a href="${SITE_ORIGIN}/cookies" style="color:#818cf8;margin-right:1rem;">Cookies</a><a href="${SITE_ORIGIN}/copyright" style="color:#818cf8;">Copyright</a></nav></main></div>`
+        );
+    }
+
+    const buf = Buffer.from(html, "utf8");
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Length": buf.length,
+      "Cache-Control": "no-cache",
+    });
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    res.end(buf);
+  } catch {
+    sendFile(req, res, INDEX_FILE, true);
+  }
+}
+
 const server = http.createServer((req, res) => {
   let pathname = "/";
   try {
@@ -932,7 +1080,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  sendFile(req, res, INDEX_FILE, true);
+  sendSpaHtml(req, res, pathname);
 });
 
 server.listen(PORT, HOST, () => {
