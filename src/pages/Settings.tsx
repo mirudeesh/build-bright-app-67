@@ -515,7 +515,7 @@ const Settings = () => {
                     ))}
                   </SelectGroup>
                   <SelectGroup>
-                    <SelectLabel>NVIDIA Nemotron (NIM)</SelectLabel>
+                    <SelectLabel>NVIDIA NIM (Qwen &amp; Nemotron)</SelectLabel>
                     {AI_MODELS.filter((m) => m.provider === "nvidia").map((m) => (
                       <SelectItem key={m.id} value={m.id}>
                         <span className="inline-flex items-center gap-1.5">

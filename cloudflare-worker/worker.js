@@ -57,6 +57,11 @@ const NVIDIA_MODELS = {
     supportsVision: false,
     fallbacks: ["nemotron-lightning", "nemotron-super"],
   },
+  qwen4: {
+    id: "qwen/qwen4-35b-a3b",
+    supportsVision: true,
+    fallbacks: ["nemotron-super", "nemotron-lightning"],
+  },
 };
 
 const VOICE_PROFILES = {
@@ -599,6 +604,7 @@ async function handleModelTest(request, env, origin) {
 
   const results = await Promise.all([
     probeGemini(),
+    probeNvidia("qwen4"),
     probeNvidia("nemotron-lightning"),
     probeNvidia("nemotron-super"),
     probeNvidia("nemotron-ultra"),

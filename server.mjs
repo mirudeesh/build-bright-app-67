@@ -20,6 +20,8 @@ const NVIDIA_MODELS = {
   "nemotron-lightning": { id: "nvidia/nemotron-3.5-lightning-30b-a3b", supportsVision: false },
   "nemotron-super": { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", supportsVision: true },
   "nemotron-ultra": { id: "nvidia/nemotron-3-ultra-550b-a55b", supportsVision: false },
+  "nemotron-nano": { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", supportsVision: false },
+  qwen4: { id: "qwen/qwen4-35b-a3b", supportsVision: true },
 };
 const VOICE_PROFILES = {
   rachel: { geminiVoice: "Kore", style: "calm, warm, natural studio narrator, conversational and clear", elevenLabsId: "21m00Tcm4TlvDq8ikWAM" },

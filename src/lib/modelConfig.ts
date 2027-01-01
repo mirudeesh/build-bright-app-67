@@ -1,5 +1,6 @@
 export type LiquenoModelId =
   | "auto"
+  | "qwen4"
   | "nemotron-lightning"
   | "nemotron-super"
   | "nemotron-ultra"
@@ -29,6 +30,15 @@ export const AI_MODELS: LiquenoModelOption[] = [
     provider: "gemini",
     description: "Fast & multimodal default (no extra key needed)",
     badge: "Default",
+    supportsVision: true,
+  },
+  {
+    id: "qwen4",
+    name: "Qwen 4 35B-A3B",
+    shortName: "Qwen 4",
+    provider: "nvidia",
+    description: "35B MoE (3B active) · Vision, coding, reasoning & 1M context",
+    badge: "Qwen · VL",
     supportsVision: true,
   },
   {
