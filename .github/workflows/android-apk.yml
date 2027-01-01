@@ -3,6 +3,9 @@ name: Build Android APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
@@ -38,8 +41,34 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Read Android version
+        id: version
+        run: |
+          VERSION_NAME=$(grep -oP 'versionName\s+"\K[^"]+' android/app/build.gradle | head -n 1)
+          echo "name=${VERSION_NAME:-1.2}" >> "$GITHUB_OUTPUT"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "liqueno-v${VERSION_NAME:-1.2}.apk"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: liqueno-android-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: liqueno-v${{ steps.version.outputs.name }}.apk
+
+      - name: Attach APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.name }}
+          name: Liqueno Android APK v${{ steps.version.outputs.name }}
+          files: liqueno-v${{ steps.version.outputs.name }}.apk
+          make_latest: "true"
+          body: |
+            Direct download for Liqueno Android APK **v${{ steps.version.outputs.name }}**.
+
+            ### What's included
+            - Fixed **Continue with Google** inside the Android APK via secure Chrome Custom Tab + PKCE handoff.
+            - Runtime microphone permission request (`RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS`) on launch + Android 11+ speech recognition query.
+            - Synced with latest live features on `https://liqueno.cloud.run` (image generation, Write code mode, detailed image prompts + Make it button, auto-spoken voice replies, and auto-mic prompt).
+
+            ### How to install
+            1. Tap **liqueno-v${{ steps.version.outputs.name }}.apk** below to download it directly to your Android phone.
+            2. Open the downloaded APK and tap **Update** / **Install**.
