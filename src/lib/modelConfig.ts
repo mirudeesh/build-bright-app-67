@@ -1,5 +1,6 @@
 export type LiquenoModelId =
   | "auto"
+  | "deepseek"
   | "qwen4"
   | "nemotron-lightning"
   | "nemotron-super"
@@ -10,7 +11,7 @@ export interface LiquenoModelOption {
   id: LiquenoModelId;
   name: string;
   shortName: string;
-  provider: "gemini" | "nvidia";
+  provider: "gemini" | "nvidia" | "deepseek";
   description: string;
   badge?: string;
   supportsVision: boolean;
@@ -30,6 +31,15 @@ export const AI_MODELS: LiquenoModelOption[] = [
     provider: "gemini",
     description: "Fast & multimodal default (no extra key needed)",
     badge: "Default",
+    supportsVision: true,
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek V4.1 Flash",
+    shortName: "DeepSeek",
+    provider: "deepseek",
+    description: "552B MoE · Vision, coding, reasoning & 1M context",
+    badge: "DeepSeek · VL",
     supportsVision: true,
   },
   {
@@ -182,6 +192,7 @@ export function getModelTestEndpoint(): string {
 export interface ProviderStatus {
   gemini: boolean;
   nvidia: boolean;
+  deepseek?: boolean;
   elevenlabs: boolean;
 }
 
@@ -209,6 +220,29 @@ export function describeFallbackReason(code?: string | null): string {
       return "NVIDIA_API_KEY not configured";
     case "nvidia_empty":
       return "returned an empty response";
+    case "deepseek_missing_key":
+      return "add DEEPSEEK_API_KEY or OPENROUTER_API_KEY in Cloudflare Worker secrets";
+    case "deepseek_401":
+    case "openrouter_401":
+      return "API key unauthorized (401)";
+    case "deepseek_402":
+    case "openrouter_402":
+      return "insufficient API credit balance (402)";
+    case "deepseek_403":
+    case "openrouter_403":
+      return "blocked by API permissions (403)";
+    case "deepseek_404":
+    case "openrouter_404":
+      return "model endpoint not found (404)";
+    case "deepseek_429":
+    case "openrouter_429":
+      return "rate limited right now (429)";
+    case "deepseek_timeout":
+    case "openrouter_timeout":
+      return "request timed out";
+    case "deepseek_empty":
+    case "openrouter_empty":
+      return "returned an empty response";
     default:
       return "temporarily unavailable";
   }
@@ -223,6 +257,7 @@ export async function fetchProviderStatus(): Promise<ProviderStatus | null> {
       return {
         gemini: Boolean(data.providers.gemini),
         nvidia: Boolean(data.providers.nvidia),
+        deepseek: Boolean(data.providers.deepseek),
         elevenlabs: Boolean(data.providers.elevenlabs),
       };
     }

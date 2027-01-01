@@ -23,6 +23,31 @@ const NVIDIA_MODELS = {
   "nemotron-nano": { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", supportsVision: false },
   qwen4: { id: "qwen/qwen4-35b-a3b", supportsVision: true },
 };
+
+function getDeepSeekTarget() {
+  if (process.env.DEEPSEEK_API_KEY) {
+    return {
+      provider: "deepseek",
+      url: "https://api.deepseek.com/chat/completions",
+      apiKey: process.env.DEEPSEEK_API_KEY,
+      model: "deepseek-flash",
+      headers: {},
+    };
+  }
+  if (process.env.OPENROUTER_API_KEY) {
+    return {
+      provider: "openrouter",
+      url: "https://openrouter.ai/api/v1/chat/completions",
+      apiKey: process.env.OPENROUTER_API_KEY,
+      model: "deepseek/deepseek-v4.1-flash-1214",
+      headers: {
+        "HTTP-Referer": "https://liqueno.cloud.run",
+        "X-Title": "Liqueno",
+      },
+    };
+  }
+  return null;
+}
 const VOICE_PROFILES = {
   rachel: { geminiVoice: "Kore", style: "calm, warm, natural studio narrator, conversational and clear", elevenLabsId: "21m00Tcm4TlvDq8ikWAM" },
   adam: { geminiVoice: "Charon", style: "deep, resonant, composed, cinematic male narrator", elevenLabsId: "pNInz6obpgDQGcFmaJgB" },
@@ -310,7 +335,7 @@ async function handleChat(req, res) {
 
   const geminiApiKey = process.env.GEMINI_API_KEY;
   const nvidiaApiKey = process.env.NVIDIA_API_KEY;
-  if (!geminiApiKey && !nvidiaApiKey) {
+  if (!geminiApiKey && !nvidiaApiKey && !getDeepSeekTarget()) {
     sendJson(res, 503, { error: "AI chat is temporarily unavailable." });
     return;
   }
@@ -392,6 +417,92 @@ async function handleChat(req, res) {
   const systemPrompt = systemParts.join(" ");
   const maxOutputTokens = think ? 2048 : 1024;
   let fallbackHeader = "";
+
+  const deepSeekTarget = requestedModel === "deepseek" ? getDeepSeekTarget() : null;
+  if (requestedModel === "deepseek" && mode !== "search") {
+    if (deepSeekTarget) {
+      try {
+        const dsResp = await fetch(deepSeekTarget.url, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${deepSeekTarget.apiKey}`,
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+            ...deepSeekTarget.headers,
+          },
+          body: JSON.stringify({
+            model: deepSeekTarget.model,
+            messages: buildOpenAiMessages(systemPrompt, body.messages, true),
+            stream: true,
+            max_tokens: think ? 3072 : 1200,
+            ...(deepSeekTarget.provider === "deepseek"
+              ? { thinking: { type: think ? "enabled" : "disabled" } }
+              : { reasoning: { effort: think ? "high" : "none" } }),
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+        if (dsResp.ok && dsResp.body) {
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "X-Liqueno-Model": deepSeekTarget.model,
+          });
+          const reader = dsResp.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              let newlineIdx;
+              while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
+                const line = buffer.slice(0, newlineIdx).replace(/\r$/, "");
+                buffer = buffer.slice(newlineIdx + 1);
+                if (!line.startsWith("data: ")) continue;
+                const jsonStr = line.slice(6).trim();
+                if (!jsonStr || jsonStr === "[DONE]") continue;
+                try {
+                  const evt = JSON.parse(jsonStr);
+                  const delta = evt?.choices?.[0]?.delta?.content;
+                  if (typeof delta === "string" && delta) {
+                    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`);
+                  }
+                } catch {
+                  // Ignore malformed event
+                }
+              }
+            }
+            res.write("data: [DONE]\n\n");
+          } finally {
+            res.end();
+          }
+          return;
+        }
+        if (!geminiApiKey) {
+          sendJson(res, dsResp.status === 429 ? 429 : 502, {
+            error: "DeepSeek is unavailable right now. Please try again.",
+          });
+          return;
+        }
+        fallbackHeader = "gemini";
+      } catch (err) {
+        console.error("DeepSeek request failed:", err);
+        if (!geminiApiKey) {
+          sendJson(res, 502, { error: "DeepSeek is unavailable right now. Please try again." });
+          return;
+        }
+        fallbackHeader = "gemini";
+      }
+    } else if (!geminiApiKey) {
+      sendJson(res, 503, { error: "DeepSeek API key is not configured yet." });
+      return;
+    } else {
+      fallbackHeader = "gemini";
+    }
+  }
 
   const nvidiaSpec = Object.prototype.hasOwnProperty.call(NVIDIA_MODELS, requestedModel)
     ? NVIDIA_MODELS[requestedModel]
@@ -1167,6 +1278,7 @@ const server = http.createServer((req, res) => {
       providers: {
         gemini: Boolean(process.env.GEMINI_API_KEY),
         nvidia: Boolean(process.env.NVIDIA_API_KEY),
+        deepseek: Boolean(process.env.DEEPSEEK_API_KEY || process.env.OPENROUTER_API_KEY),
         elevenlabs: Boolean(process.env.ELEVENLABS_API_KEY),
       },
     });

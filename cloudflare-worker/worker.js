@@ -35,6 +35,41 @@ const PROBE_RATE_LIMIT_MAX_PER_USER = 6;
 const NVIDIA_TIMEOUT_MS = 18_000;
 const IMAGE_TIMEOUT_MS = 45_000;
 const PROBE_TIMEOUT_MS = 10_000;
+const DEEPSEEK_TIMEOUT_MS = 25_000;
+
+function getDeepSeekTarget(env) {
+  if (env.DEEPSEEK_API_KEY) {
+    return {
+      provider: "deepseek",
+      url: "https://api.deepseek.com/chat/completions",
+      apiKey: env.DEEPSEEK_API_KEY,
+      model: "deepseek-flash",
+      headers: {},
+    };
+  }
+  if (env.OPENROUTER_API_KEY) {
+    return {
+      provider: "openrouter",
+      url: "https://openrouter.ai/api/v1/chat/completions",
+      apiKey: env.OPENROUTER_API_KEY,
+      model: "deepseek/deepseek-v4.1-flash-1214",
+      headers: {
+        "HTTP-Referer": "https://liqueno.cloud.run",
+        "X-Title": "Liqueno",
+      },
+    };
+  }
+  return null;
+}
+
+function classifyProviderStatus(prefix, status) {
+  if (status === 401) return `${prefix}_401`;
+  if (status === 402) return `${prefix}_402`;
+  if (status === 403) return `${prefix}_403`;
+  if (status === 404) return `${prefix}_404`;
+  if (status === 429) return `${prefix}_429`;
+  return `${prefix}_${status || "error"}`;
+}
 
 const NVIDIA_MODELS = {
   "nemotron-lightning": {
@@ -602,8 +637,72 @@ async function handleModelTest(request, env, origin) {
     }
   };
 
+  const probeDeepSeek = async () => {
+    const start = Date.now();
+    const target = getDeepSeekTarget(env);
+    if (!target) {
+      return { id: "deepseek", ok: false, status: 503, code: "deepseek_missing_key", latencyMs: 0 };
+    }
+    try {
+      const payload = {
+        model: target.model,
+        messages: [{ role: "user", content: "Reply OK" }],
+        stream: false,
+        max_tokens: 16,
+        ...(target.provider === "deepseek"
+          ? { thinking: { type: "disabled" } }
+          : { reasoning: { effort: "none" } }),
+      };
+      const resp = await fetchWithTimeout(
+        target.url,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${target.apiKey}`,
+            "Content-Type": "application/json",
+            ...target.headers,
+          },
+          body: JSON.stringify(payload),
+        },
+        PROBE_TIMEOUT_MS
+      );
+      if (!resp.ok) {
+        await resp.text().catch(() => "");
+        return {
+          id: "deepseek",
+          ok: false,
+          status: resp.status,
+          code: classifyProviderStatus(target.provider, resp.status),
+          latencyMs: Date.now() - start,
+        };
+      }
+      const data = await resp.json().catch(() => null);
+      const text =
+        data?.choices?.[0]?.message?.content ||
+        data?.choices?.[0]?.message?.reasoning_content ||
+        "";
+      return {
+        id: "deepseek",
+        ok: Boolean(text),
+        status: resp.status,
+        code: text ? "ok" : `${target.provider}_empty`,
+        latencyMs: Date.now() - start,
+      };
+    } catch (err) {
+      const isAbort = err && typeof err === "object" && err.name === "AbortError";
+      return {
+        id: "deepseek",
+        ok: false,
+        status: isAbort ? 504 : 502,
+        code: isAbort ? `${target.provider}_timeout` : `${target.provider}_network_error`,
+        latencyMs: Date.now() - start,
+      };
+    }
+  };
+
   const results = await Promise.all([
     probeGemini(),
+    probeDeepSeek(),
     probeNvidia("qwen4"),
     probeNvidia("nemotron-lightning"),
     probeNvidia("nemotron-super"),
@@ -619,7 +718,7 @@ async function handleChat(request, env, origin) {
     return jsonResponse({ error: "Origin not allowed." }, 403, origin);
   }
 
-  if (!env.GEMINI_API_KEY && !env.NVIDIA_API_KEY) {
+  if (!env.GEMINI_API_KEY && !env.NVIDIA_API_KEY && !getDeepSeekTarget(env)) {
     return jsonResponse({ error: "AI chat is temporarily unavailable." }, 503, origin);
   }
 
@@ -713,6 +812,74 @@ async function handleChat(request, env, origin) {
   const maxOutputTokens = think ? 2048 : 1024;
   let fallbackHeader = "";
   let fallbackCode = "";
+
+  // Route to DeepSeek V4.1 Flash (direct DeepSeek API or OpenRouter) when requested
+  if (requestedModel === "deepseek" && mode !== "search") {
+    const deepSeekTarget = getDeepSeekTarget(env);
+    if (deepSeekTarget) {
+      try {
+        const payload = {
+          model: deepSeekTarget.model,
+          messages: buildOpenAiMessages(systemPrompt, body?.messages, true),
+          stream: true,
+          max_tokens: think ? 3072 : 1200,
+          ...(deepSeekTarget.provider === "deepseek"
+            ? { thinking: { type: think ? "enabled" : "disabled" } }
+            : { reasoning: { effort: think ? "high" : "none" } }),
+        };
+        const dsResp = await fetchWithTimeout(
+          deepSeekTarget.url,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${deepSeekTarget.apiKey}`,
+              "Content-Type": "application/json",
+              Accept: "text/event-stream",
+              ...deepSeekTarget.headers,
+            },
+            body: JSON.stringify(payload),
+          },
+          DEEPSEEK_TIMEOUT_MS
+        );
+        if (dsResp.ok && dsResp.body) {
+          return streamOpenAiSse(dsResp, origin, { "X-Liqueno-Model": deepSeekTarget.model });
+        }
+        const errBody = await dsResp.text().catch(() => "");
+        console.error("DeepSeek upstream error:", deepSeekTarget.provider, dsResp.status, errBody.slice(0, 200));
+        fallbackCode = classifyProviderStatus(deepSeekTarget.provider, dsResp.status);
+      } catch (err) {
+        const isAbort = err && typeof err === "object" && err.name === "AbortError";
+        console.error("DeepSeek upstream exception:", deepSeekTarget.provider, isAbort ? "timeout" : "network");
+        fallbackCode = isAbort ? `${deepSeekTarget.provider}_timeout` : `${deepSeekTarget.provider}_error`;
+      }
+      if (!env.GEMINI_API_KEY) {
+        const status =
+          fallbackCode.endsWith("_429") ? 429 : fallbackCode.endsWith("_402") ? 402 : 502;
+        return jsonResponse(
+          {
+            error:
+              status === 429
+                ? "DeepSeek is busy right now. Please try again in a few seconds."
+                : status === 402
+                  ? "DeepSeek API credit balance is insufficient."
+                  : "DeepSeek is unavailable right now. Please try another model.",
+          },
+          status,
+          origin
+        );
+      }
+      fallbackHeader = "gemini";
+    } else if (!env.GEMINI_API_KEY) {
+      return jsonResponse(
+        { error: "DeepSeek API key is not configured yet. Add DEEPSEEK_API_KEY or OPENROUTER_API_KEY." },
+        503,
+        origin
+      );
+    } else {
+      fallbackHeader = "gemini";
+      fallbackCode = "deepseek_missing_key";
+    }
+  }
 
   // Route to NVIDIA Nemotron NIM when requested and NVIDIA_API_KEY is configured
   const nvidiaSpec = Object.prototype.hasOwnProperty.call(NVIDIA_MODELS, requestedModel)
@@ -1335,6 +1502,7 @@ export default {
           providers: {
             gemini: Boolean(env.GEMINI_API_KEY),
             nvidia: Boolean(env.NVIDIA_API_KEY),
+            deepseek: Boolean(env.DEEPSEEK_API_KEY || env.OPENROUTER_API_KEY),
             elevenlabs: Boolean(env.ELEVENLABS_API_KEY),
           },
         },

@@ -497,7 +497,9 @@ const Settings = () => {
                       description:
                         chosen.provider === "nvidia" && providers && !providers.nvidia
                           ? `${chosen.shortName} selected (falls back to Gemini until NVIDIA_API_KEY is added).`
-                          : `Switched chat model to ${chosen.name}.`,
+                          : chosen.provider === "deepseek" && providers && !providers.deepseek
+                            ? `${chosen.shortName} selected (falls back to Gemini until DEEPSEEK_API_KEY or OPENROUTER_API_KEY is added).`
+                            : `Switched chat model to ${chosen.name}.`,
                     });
                   }
                 }}
@@ -509,6 +511,14 @@ const Settings = () => {
                   <SelectGroup>
                     <SelectLabel>Default</SelectLabel>
                     {AI_MODELS.filter((m) => m.provider === "gemini").map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.name} — {m.description}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel>DeepSeek API / OpenRouter</SelectLabel>
+                    {AI_MODELS.filter((m) => m.provider === "deepseek").map((m) => (
                       <SelectItem key={m.id} value={m.id}>
                         {m.name} — {m.description}
                       </SelectItem>
@@ -573,6 +583,15 @@ const Settings = () => {
                   >
                     NVIDIA Nemotron: {providers.nvidia ? "Key set" : "Add NVIDIA_API_KEY (fallback active)"}
                   </span>
+                  <span
+                    className={`text-[11px] px-2 py-0.5 rounded-full border ${
+                      providers.deepseek
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    }`}
+                  >
+                    DeepSeek: {providers.deepseek ? "Key set" : "Add DEEPSEEK_API_KEY or OPENROUTER_API_KEY"}
+                  </span>
                 </div>
               )}
               {modelResults && (
@@ -594,15 +613,19 @@ const Settings = () => {
                         >
                           {r.ok
                             ? `Working · ${r.latencyMs}ms`
-                            : r.code === "nvidia_404"
-                              ? "404 · Not enabled"
-                              : r.code === "nvidia_401"
-                                ? "401 · Auth blocked"
-                                : r.code === "nvidia_timeout"
-                                  ? "Timeout"
-                                  : r.code === "nvidia_429"
-                                    ? "429 · Busy"
-                                    : `Error (${r.status})`}
+                            : r.code === "deepseek_missing_key"
+                              ? "No key"
+                              : r.code === "deepseek_402" || r.code === "openrouter_402"
+                                ? "402 · Add credit"
+                                : r.code === "nvidia_404" || r.code === "deepseek_404" || r.code === "openrouter_404"
+                                  ? "404 · Not enabled"
+                                  : r.code === "nvidia_401" || r.code === "deepseek_401" || r.code === "openrouter_401"
+                                    ? "401 · Auth blocked"
+                                    : r.code === "nvidia_timeout" || r.code === "deepseek_timeout" || r.code === "openrouter_timeout"
+                                      ? "Timeout"
+                                      : r.code === "nvidia_429" || r.code === "deepseek_429" || r.code === "openrouter_429"
+                                        ? "429 · Busy"
+                                        : `Error (${r.status})`}
                         </span>
                       </div>
                     );

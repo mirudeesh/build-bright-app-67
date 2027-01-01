@@ -551,7 +551,7 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
 
       const fallbackTarget = response.headers.get("X-Liqueno-Fallback");
       const fallbackCode = response.headers.get("X-Liqueno-Fallback-Code");
-      if (fallbackTarget && selectedModel.provider === "nvidia") {
+      if (fallbackTarget && (selectedModel.provider === "nvidia" || selectedModel.provider === "deepseek")) {
         const targetLabel =
           fallbackTarget === "gemini"
             ? "Gemini"
