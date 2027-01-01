@@ -5,6 +5,7 @@ import {
   OAuthProvider,
   EmailAuthProvider,
   signInWithPopup,
+  signInWithCredential,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signOut as firebaseSignOut,
@@ -19,6 +20,8 @@ import {
   browserLocalPersistence,
   browserSessionPersistence,
 } from 'firebase/auth';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 import {
   doc,
   getDoc,
@@ -248,6 +251,110 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  const toBase64Url = (bytes: Uint8Array): string => {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+
+  const signInWithGoogleNative = async (): Promise<{ error: AuthErrorResult | null }> => {
+    try {
+      const verifierBytes = new Uint8Array(32);
+      crypto.getRandomValues(verifierBytes);
+      const verifier = toBase64Url(verifierBytes);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+      const challenge = toBase64Url(new Uint8Array(digest));
+
+      const startResp = await fetch('/api/apk-auth/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challenge }),
+      });
+      if (!startResp.ok) {
+        return { error: { message: 'Could not start Google sign-in. Please try again.' } };
+      }
+      const { sessionId } = (await startResp.json()) as { sessionId?: string };
+      if (!sessionId) {
+        return { error: { message: 'Could not initialize Google sign-in session.' } };
+      }
+
+      const authUrl = `${window.location.origin}/apk-auth?s=${encodeURIComponent(sessionId)}`;
+      let browserClosed = false;
+      const listener = await Browser.addListener('browserFinished', () => {
+        browserClosed = true;
+      });
+
+      const cleanup = async () => {
+        try {
+          await listener.remove();
+        } catch {
+          // Ignore
+        }
+      };
+
+      const claimOnce = async () => {
+        const resp = await fetch(`/api/apk-auth/claim?s=${encodeURIComponent(sessionId)}`, {
+          method: 'GET',
+          headers: { 'X-Liqueno-Verifier': verifier },
+        });
+        if (resp.status === 410) {
+          return { status: 'expired' as const };
+        }
+        if (!resp.ok) {
+          return { status: 'error' as const };
+        }
+        return (await resp.json()) as {
+          status: 'pending' | 'ready' | 'expired';
+          idToken?: string;
+          accessToken?: string;
+        };
+      };
+
+      await Browser.open({ url: authUrl, presentationStyle: 'popover' });
+
+      const deadline = Date.now() + 90_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const res = await claimOnce().catch(() => ({ status: 'pending' as const }));
+        if (res.status === 'ready' && res.idToken) {
+          try {
+            await Browser.close();
+          } catch {
+            // Browser may already be closed
+          }
+          await cleanup();
+          const credential = GoogleAuthProvider.credential(res.idToken, res.accessToken || undefined);
+          await signInWithCredential(auth, credential);
+          return { error: null };
+        }
+        if (res.status === 'expired') {
+          await cleanup();
+          return { error: { message: 'Google sign-in timed out. Please try again.' } };
+        }
+        if (browserClosed) {
+          // One final check in case the user finished right as the tab closed
+          const finalCheck = await claimOnce().catch(() => ({ status: 'expired' as const }));
+          await cleanup();
+          if (finalCheck.status === 'ready' && finalCheck.idToken) {
+            const credential = GoogleAuthProvider.credential(
+              finalCheck.idToken,
+              finalCheck.accessToken || undefined
+            );
+            await signInWithCredential(auth, credential);
+            return { error: null };
+          }
+          return { error: { message: 'Google sign-in cancelled.', code: 'auth/popup-closed-by-user' } };
+        }
+      }
+
+      await cleanup();
+      return { error: { message: 'Google sign-in timed out. Please try again.' } };
+    } catch (err: unknown) {
+      const e = err as { message?: string; code?: string };
+      return { error: { message: e.message || 'Google sign-in failed', code: e.code } };
+    }
+  };
+
   const signInWithGoogle = async () => {
     // Normalize 127.0.0.1 to localhost (Firebase authorizes localhost, not numeric IPv4)
     const standaloneUrl = new URL(window.location.href);
@@ -255,6 +362,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       standaloneUrl.hostname = 'localhost';
       window.location.replace(standaloneUrl.toString());
       return { error: null };
+    }
+
+    // Native Android/iOS Capacitor WebView cannot run Google OAuth popups (disallowed_useragent)
+    if (Capacitor.isNativePlatform()) {
+      return signInWithGoogleNative();
     }
 
     // Embedded iframe previews cannot reliably run popups
@@ -272,7 +384,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       setPopupFallbackUrl(null);
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
-      await signInWithPopup(auth, provider);
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(Object.assign(new Error('Google sign-in timed out.'), { code: 'auth/popup-blocked' })),
+          45_000
+        )
+      );
+      await Promise.race([signInWithPopup(auth, provider), timeoutPromise]);
       return { error: null };
     } catch (err: unknown) {
       const e = err as { message?: string; code?: string };
@@ -295,6 +413,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       standaloneUrl.hostname = 'localhost';
       window.location.replace(standaloneUrl.toString());
       return { error: null };
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      return {
+        error: {
+          message: 'Please use Continue with Google or Email/Password inside the Android app.',
+          code: 'auth/operation-not-supported-in-this-environment',
+        },
+      };
     }
 
     try {

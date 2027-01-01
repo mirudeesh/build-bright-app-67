@@ -1,6 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -904,7 +905,149 @@ const SEO_ROUTES = {
   },
 };
 
-const NOINDEX_PREFIXES = ["/admin", "/settings", "/profile", "/onboarding", "/shared/"];
+const NOINDEX_PREFIXES = ["/admin", "/settings", "/profile", "/onboarding", "/shared/", "/apk-auth"];
+
+const APK_AUTH_TTL_MS = 120_000;
+const APK_AUTH_MAX_SESSIONS = 200;
+const apkAuthSessions = new Map();
+
+function pruneApkAuthSessions() {
+  const now = Date.now();
+  for (const [id, entry] of apkAuthSessions.entries()) {
+    if (now - entry.createdAt >= APK_AUTH_TTL_MS) {
+      apkAuthSessions.delete(id);
+    }
+  }
+  while (apkAuthSessions.size > APK_AUTH_MAX_SESSIONS) {
+    const oldestKey = apkAuthSessions.keys().next().value;
+    if (!oldestKey) break;
+    apkAuthSessions.delete(oldestKey);
+  }
+}
+
+function isPlausibleJwt(token) {
+  return (
+    typeof token === "string" &&
+    token.length >= 20 &&
+    token.length <= 4096 &&
+    /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)
+  );
+}
+
+async function handleApkAuthStart(req, res) {
+  const origin = req.headers.origin;
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    sendJson(res, 403, { error: "Origin not allowed." });
+    return;
+  }
+  const ip = req.socket.remoteAddress || "unknown";
+  if (!checkRateLimit(`apkauth:start:${ip}`, 20)) {
+    sendJson(res, 429, { error: "Too many sign-in attempts. Please wait a moment." });
+    return;
+  }
+  let body;
+  try {
+    body = await readJsonBody(req, 4096);
+  } catch {
+    sendJson(res, 400, { error: "Invalid request." });
+    return;
+  }
+  const challenge = typeof body?.challenge === "string" ? body.challenge.trim() : "";
+  if (!/^[A-Za-z0-9_-]{43,64}$/.test(challenge)) {
+    sendJson(res, 400, { error: "Invalid sign-in challenge." });
+    return;
+  }
+  pruneApkAuthSessions();
+  const sessionId = crypto.randomBytes(16).toString("hex");
+  apkAuthSessions.set(sessionId, {
+    challenge,
+    createdAt: Date.now(),
+    payload: null,
+  });
+  sendJson(res, 200, { sessionId });
+}
+
+async function handleApkAuthComplete(req, res) {
+  const origin = req.headers.origin;
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    sendJson(res, 403, { error: "Origin not allowed." });
+    return;
+  }
+  const ip = req.socket.remoteAddress || "unknown";
+  if (!checkRateLimit(`apkauth:complete:${ip}`, 20)) {
+    sendJson(res, 429, { error: "Too many sign-in attempts. Please wait a moment." });
+    return;
+  }
+  let body;
+  try {
+    body = await readJsonBody(req, 16384);
+  } catch {
+    sendJson(res, 400, { error: "Invalid request." });
+    return;
+  }
+  const sessionId = typeof body?.sessionId === "string" ? body.sessionId.trim() : "";
+  const idToken = typeof body?.idToken === "string" ? body.idToken.trim() : "";
+  const accessToken =
+    typeof body?.accessToken === "string" ? body.accessToken.trim().slice(0, 2048) : "";
+
+  if (!/^[a-f0-9]{32}$/.test(sessionId)) {
+    sendJson(res, 400, { error: "Invalid sign-in session." });
+    return;
+  }
+  pruneApkAuthSessions();
+  const entry = apkAuthSessions.get(sessionId);
+  if (!entry) {
+    sendJson(res, 410, { error: "Sign-in session expired. Please retry from the Liqueno app." });
+    return;
+  }
+  if (entry.payload) {
+    sendJson(res, 409, { error: "Sign-in session already completed." });
+    return;
+  }
+  if (!isPlausibleJwt(idToken)) {
+    sendJson(res, 400, { error: "Invalid Google ID token." });
+    return;
+  }
+  entry.payload = { idToken, accessToken };
+  sendJson(res, 200, { ok: true });
+}
+
+function handleApkAuthClaim(req, res, parsedUrl) {
+  const origin = req.headers.origin;
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    sendJson(res, 403, { error: "Origin not allowed." });
+    return;
+  }
+  const sessionId = (parsedUrl.searchParams.get("s") || "").trim();
+  const verifier = String(req.headers["x-liqueno-verifier"] || "").trim();
+  if (!/^[a-f0-9]{32}$/.test(sessionId) || !/^[A-Za-z0-9_-]{32,128}$/.test(verifier)) {
+    sendJson(res, 400, { error: "Invalid claim request." });
+    return;
+  }
+  pruneApkAuthSessions();
+  const entry = apkAuthSessions.get(sessionId);
+  if (!entry) {
+    sendJson(res, 410, { status: "expired", error: "Sign-in session expired." });
+    return;
+  }
+
+  const computedChallenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+  const a = Buffer.from(computedChallenge, "utf8");
+  const b = Buffer.from(entry.challenge, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    sendJson(res, 403, { error: "Verification failed." });
+    return;
+  }
+
+  if (!entry.payload) {
+    sendJson(res, 200, { status: "pending" });
+    return;
+  }
+
+  const { idToken, accessToken } = entry.payload;
+  apkAuthSessions.delete(sessionId); // Single-use: destroy immediately on claim
+  sendJson(res, 200, { status: "ready", idToken, accessToken });
+}
 
 let cachedIndexTemplate = null;
 let cachedIndexMtime = 0;
@@ -1000,8 +1143,9 @@ function sendSpaHtml(req, res, pathname) {
 
 const server = http.createServer((req, res) => {
   let pathname = "/";
+  let parsedUrl;
   try {
-    const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     pathname = decodeURIComponent(parsedUrl.pathname);
   } catch {
     res.writeHead(400, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
@@ -1042,6 +1186,33 @@ const server = http.createServer((req, res) => {
       return;
     }
     void handleChat(req, res);
+    return;
+  }
+
+  if (pathname === "/api/apk-auth/start") {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "Method Not Allowed" });
+      return;
+    }
+    void handleApkAuthStart(req, res);
+    return;
+  }
+
+  if (pathname === "/api/apk-auth/complete") {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "Method Not Allowed" });
+      return;
+    }
+    void handleApkAuthComplete(req, res);
+    return;
+  }
+
+  if (pathname === "/api/apk-auth/claim") {
+    if (req.method !== "GET") {
+      sendJson(res, 405, { error: "Method Not Allowed" });
+      return;
+    }
+    handleApkAuthClaim(req, res, parsedUrl);
     return;
   }
 
