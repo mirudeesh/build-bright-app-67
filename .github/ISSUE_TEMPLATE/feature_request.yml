@@ -1,0 +1,22 @@
+name: Feature Request
+description: Suggest an enhancement or new capability for Liqueno
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Describe the feature
+      description: What would you like Liqueno to do?
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Why is it useful?
+      description: Describe the problem this solves or the workflow it improves.
+  - type: textarea
+    id: implementation
+    attributes:
+      label: Suggested approach (optional)
+      description: Share any ideas on UI, files involved, or trade-offs.
