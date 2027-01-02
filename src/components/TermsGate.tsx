@@ -73,7 +73,7 @@ const TermsGate = ({ userEmail, onAccept, onDecline }: TermsGateProps) => {
               <FileText className="h-4 w-4 text-teal-400 shrink-0" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-foreground">Terms of Service</div>
-                <div className="text-[11px] text-muted-foreground truncate">Rules &amp; acceptable use</div>
+                <div className="text-[11px] text-muted-foreground truncate">18+ eligibility &amp; rules</div>
               </div>
             </Link>
 
@@ -131,7 +131,8 @@ const TermsGate = ({ userEmail, onAccept, onDecline }: TermsGateProps) => {
               className="mt-0.5"
             />
             <Label htmlFor="accept-terms-gate" className="text-xs leading-relaxed font-normal cursor-pointer">
-              I have read and agree to the{" "}
+              I confirm that I am <strong>18 or older</strong> (or legal adult age in my region) and
+              have read and agree to the{" "}
               <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-primary underline">
                 Terms of Service
               </Link>

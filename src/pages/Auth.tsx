@@ -225,7 +225,7 @@ const Auth = () => {
     setSignupNotice(null);
     if (!acceptedTerms) {
       setSignupErrors({
-        terms: "You must accept the Terms of Service, Privacy Policy, Cookies Policy, and Copyright Notice.",
+        terms: "You must confirm you are 18+ and accept the Terms of Service, Privacy Policy, Cookies Policy, and Copyright Notice.",
       });
       return;
     }
@@ -893,7 +893,7 @@ const Auth = () => {
                         htmlFor="signup-accept-terms"
                         className="text-xs leading-relaxed font-normal cursor-pointer text-muted-foreground"
                       >
-                        I agree to the{" "}
+                        I confirm that I am <strong>18 or older</strong> and agree to the{" "}
                         <Link to="/terms" className="text-primary hover:underline">
                           Terms of Service
                         </Link>

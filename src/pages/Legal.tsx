@@ -113,7 +113,18 @@ const Legal = () => {
                 </section>
 
                 <section className="space-y-1.5">
-                  <h3 className="font-semibold text-foreground">2. Accounts &amp; Security</h3>
+                  <h3 className="font-semibold text-foreground">2. Eligibility (18+)</h3>
+                  <p>
+                    You must be <strong>18 years of age or older</strong> (or the legal age of majority
+                    in your country or region, if higher) to create an account, sign in, or use{" "}
+                    {BRAND_NAME}. By accessing {BRAND_NAME}, you represent and warrant that you meet
+                    this minimum age requirement. Accounts found to belong to users under 18 may be
+                    suspended or terminated.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h3 className="font-semibold text-foreground">3. Accounts &amp; Security</h3>
                   <p>
                     You must verify your email address and keep your login credentials secure. You are
                     responsible for all activity under your account. {BRAND_NAME} reserves the right to
@@ -123,7 +134,7 @@ const Legal = () => {
                 </section>
 
                 <section className="space-y-1.5">
-                  <h3 className="font-semibold text-foreground">3. Acceptable Use</h3>
+                  <h3 className="font-semibold text-foreground">4. Acceptable Use</h3>
                   <ul className="list-disc pl-5 space-y-1 text-foreground/85">
                     <li>Do not use {BRAND_NAME} for unlawful, harmful, abusive, or deceptive activity.</li>
                     <li>Do not attempt to bypass rate limits, authentication, or security controls.</li>
@@ -132,7 +143,7 @@ const Legal = () => {
                 </section>
 
                 <section className="space-y-1.5">
-                  <h3 className="font-semibold text-foreground">4. AI-Generated Responses</h3>
+                  <h3 className="font-semibold text-foreground">5. AI-Generated Responses</h3>
                   <p>
                     {BRAND_NAME} provides AI-generated answers for informational and productivity use.
                     Responses may occasionally contain inaccuracies and should not replace qualified
@@ -141,7 +152,7 @@ const Legal = () => {
                 </section>
 
                 <section className="space-y-1.5">
-                  <h3 className="font-semibold text-foreground">5. Ownership &amp; Changes</h3>
+                  <h3 className="font-semibold text-foreground">6. Ownership &amp; Changes</h3>
                   <p>
                     {BRAND_NAME} is founded and developed by <strong>{COPYRIGHT_OWNER}</strong>. All rights
                     to the platform, branding, and design are reserved. We may update these Terms from
