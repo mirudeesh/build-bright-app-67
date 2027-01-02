@@ -18,22 +18,31 @@ permissions:
   contents: write
 
 jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        run: |
+          PLAT="${{ github.event.inputs.platform || 'all' }}"
+          if [ "$PLAT" = "windows" ]; then
+            echo 'matrix=[{"os":"windows-latest","cmd":"npm run dist:win","label":"windows"}]' >> "$GITHUB_OUTPUT"
+          elif [ "$PLAT" = "macos" ]; then
+            echo 'matrix=[{"os":"macos-latest","cmd":"npm run dist:mac","label":"macos"}]' >> "$GITHUB_OUTPUT"
+          elif [ "$PLAT" = "linux" ]; then
+            echo 'matrix=[{"os":"ubuntu-latest","cmd":"npm run dist:linux","label":"linux"}]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix=[{"os":"windows-latest","cmd":"npm run dist:win","label":"windows"},{"os":"macos-latest","cmd":"npm run dist:mac","label":"macos"},{"os":"ubuntu-latest","cmd":"npm run dist:linux","label":"linux"}]' >> "$GITHUB_OUTPUT"
+          fi
+
   build-desktop:
+    needs: select
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            cmd: npm run dist:win
-            label: windows
-          - os: macos-latest
-            cmd: npm run dist:mac
-            label: macos
-          - os: ubuntu-latest
-            cmd: npm run dist:linux
-            label: linux
+        include: ${{ fromJSON(needs.select.outputs.matrix) }}
 
-    if: ${{ github.event.inputs.platform == 'all' || github.event.inputs.platform == '' || github.event.inputs.platform == matrix.label }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
