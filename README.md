@@ -61,6 +61,7 @@ bun x tsc --noEmit -p tsconfig.app.json
 bun run build
 node --check server.mjs
 node --check cloudflare-worker/worker.js
+node --test tests/auto-routing.test.mjs
 ```
 
 ## Contributing
