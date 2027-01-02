@@ -3,7 +3,8 @@
   "productName": "Liqueno",
   "version": "1.7.0",
   "description": "Liqueno AI desktop app for Windows, macOS, and Linux with direct in-app updates.",
-  "author": "Mirudeesh",
+  "homepage": "https://liqueno.cloud.run",
+  "author": "Mirudeesh <mirudeesh@users.noreply.github.com>",
   "license": "Apache-2.0",
   "main": "main.cjs",
   "scripts": {
