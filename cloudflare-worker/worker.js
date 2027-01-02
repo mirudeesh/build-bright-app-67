@@ -34,7 +34,7 @@ const IMAGE_RATE_LIMIT_MAX_PER_IP = 20;
 const PROBE_RATE_LIMIT_MAX_PER_USER = 6;
 const NVIDIA_TIMEOUT_MS = 18_000;
 const IMAGE_TIMEOUT_MS = 45_000;
-const PROBE_TIMEOUT_MS = 10_000;
+const PROBE_TIMEOUT_MS = 16_000;
 const DEEPSEEK_TIMEOUT_MS = 25_000;
 
 function getDeepSeekTarget(env) {
@@ -75,22 +75,24 @@ const NVIDIA_MODELS = {
   "nemotron-lightning": {
     id: "nvidia/nemotron-3.5-lightning-30b-a3b",
     supportsVision: false,
-    fallbacks: ["nemotron-super", "nemotron-nano"],
+    fallbacks: ["qwen4", "nemotron-super"],
   },
   "nemotron-super": {
     id: "nvidia/nemotron-3.5-super-vl-120b-a12b",
     supportsVision: true,
-    fallbacks: ["nemotron-lightning", "nemotron-nano"],
+    fallbacks: ["qwen4", "nemotron-lightning"],
   },
   "nemotron-ultra": {
     id: "nvidia/nemotron-3-ultra-550b-a55b",
     supportsVision: false,
-    fallbacks: ["nemotron-super", "nemotron-lightning", "nemotron-nano"],
+    timeoutMs: 10_000,
+    fallbacks: ["nemotron-super", "qwen4", "nemotron-lightning"],
   },
   "nemotron-nano": {
     id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     supportsVision: false,
-    fallbacks: ["nemotron-lightning", "nemotron-super"],
+    timeoutMs: 12_000,
+    fallbacks: ["nemotron-lightning", "qwen4", "nemotron-super"],
   },
   qwen4: {
     id: "qwen/qwen4-35b-a3b",
@@ -583,8 +585,16 @@ async function handleModelTest(request, env, origin) {
     if (!env.NVIDIA_API_KEY) {
       return { id: key, ok: false, status: 503, code: "nvidia_missing_key", latencyMs: 0 };
     }
-    try {
-      const resp = await fetchWithTimeout(
+    const callOnce = async (includeTemplateKwargs) => {
+      const payload = {
+        model: spec.id,
+        messages: [{ role: "user", content: "Reply OK" }],
+        stream: false,
+        max_tokens: 64,
+        temperature: 0.2,
+        ...(includeTemplateKwargs ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+      };
+      return fetchWithTimeout(
         "https://integrate.api.nvidia.com/v1/chat/completions",
         {
           method: "POST",
@@ -592,17 +602,17 @@ async function handleModelTest(request, env, origin) {
             Authorization: `Bearer ${env.NVIDIA_API_KEY}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            model: spec.id,
-            messages: [{ role: "user", content: "Reply OK" }],
-            stream: false,
-            max_tokens: 16,
-            temperature: 0.2,
-            chat_template_kwargs: { enable_thinking: false },
-          }),
+          body: JSON.stringify(payload),
         },
         PROBE_TIMEOUT_MS
       );
+    };
+    try {
+      let resp = await callOnce(true);
+      if (resp.status === 400) {
+        await resp.text().catch(() => "");
+        resp = await callOnce(false);
+      }
       if (!resp.ok) {
         await resp.text().catch(() => "");
         return {
@@ -620,9 +630,9 @@ async function handleModelTest(request, env, origin) {
         "";
       return {
         id: key,
-        ok: Boolean(text),
+        ok: Boolean(String(text).trim()),
         status: resp.status,
-        code: text ? "ok" : "nvidia_empty",
+        code: String(text).trim() ? "ok" : "nvidia_empty",
         latencyMs: Date.now() - start,
       };
     } catch (err) {
@@ -700,15 +710,19 @@ async function handleModelTest(request, env, origin) {
     }
   };
 
-  const results = await Promise.all([
+  // Run NVIDIA probes in two small waves to avoid triggering free-tier concurrency throttling
+  const wave1 = await Promise.all([
     probeGemini(),
     probeDeepSeek(),
     probeNvidia("qwen4"),
     probeNvidia("nemotron-lightning"),
     probeNvidia("nemotron-super"),
+  ]);
+  const wave2 = await Promise.all([
     probeNvidia("nemotron-ultra"),
     probeNvidia("nemotron-nano"),
   ]);
+  const results = [...wave1, ...wave2];
 
   return jsonResponse({ ok: true, results }, 200, origin);
 }
@@ -898,23 +912,29 @@ async function handleChat(request, env, origin) {
         }
       }
 
+      let timeoutCount = 0;
       for (let i = 0; i < attemptKeys.length; i++) {
         const key = attemptKeys[i];
         const targetSpec = NVIDIA_MODELS[key];
-        try {
+        const attemptTimeout = targetSpec.timeoutMs || NVIDIA_TIMEOUT_MS;
+        const callNvidia = async (includeExtras) => {
           const payload = {
             model: targetSpec.id,
             messages: buildOpenAiMessages(systemPrompt, body?.messages, targetSpec.supportsVision),
             stream: true,
             max_tokens: think ? 3072 : 1200,
             temperature: 0.7,
-            top_p: 0.95,
-            // Turn off hidden reasoning trace by default so delta.content is always populated
-            chat_template_kwargs: think
-              ? { enable_thinking: true }
-              : { enable_thinking: false },
+            ...(includeExtras
+              ? {
+                  top_p: 0.95,
+                  // Turn off hidden reasoning trace by default so delta.content is always populated
+                  chat_template_kwargs: think
+                    ? { enable_thinking: true }
+                    : { enable_thinking: false },
+                }
+              : {}),
           };
-          const nvidiaResp = await fetchWithTimeout(
+          return fetchWithTimeout(
             "https://integrate.api.nvidia.com/v1/chat/completions",
             {
               method: "POST",
@@ -925,8 +945,15 @@ async function handleChat(request, env, origin) {
               },
               body: JSON.stringify(payload),
             },
-            NVIDIA_TIMEOUT_MS
+            attemptTimeout
           );
+        };
+        try {
+          let nvidiaResp = await callNvidia(true);
+          if (nvidiaResp.status === 400) {
+            await nvidiaResp.text().catch(() => "");
+            nvidiaResp = await callNvidia(false);
+          }
           if (nvidiaResp.ok && nvidiaResp.body) {
             const extraHeaders = { "X-Liqueno-Model": targetSpec.id };
             if (i > 0) {
@@ -944,7 +971,11 @@ async function handleChat(request, env, origin) {
           const isAbort = err && typeof err === "object" && err.name === "AbortError";
           console.error("NVIDIA upstream exception:", targetSpec.id, isAbort ? "timeout" : "network");
           if (i === 0) fallbackCode = isAbort ? "nvidia_timeout" : "nvidia_error";
-          if (isAbort) break;
+          if (isAbort) {
+            timeoutCount += 1;
+            // Allow one fallback attempt after a single model times out (e.g. Ultra hanging)
+            if (timeoutCount >= 2) break;
+          }
         }
       }
 
