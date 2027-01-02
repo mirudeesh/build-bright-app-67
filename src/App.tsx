@@ -17,6 +17,7 @@ import Legal from "./pages/Legal";
 import Overview from "./pages/Overview";
 import SharedMessage from "./pages/SharedMessage";
 import ApkAuth from "./pages/ApkAuth";
+import { AppUpdateBanner } from "./components/AppUpdateBanner";
 
 const queryClient = new QueryClient();
 
@@ -27,6 +28,7 @@ const App = () => (
         <TooltipProvider>
           <Toaster />
           <Sonner />
+          <AppUpdateBanner />
           <BrowserRouter>
             <Routes>
               <Route path="/" element={<Index />} />

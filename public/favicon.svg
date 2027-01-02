@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Liqueno">
+  <style>
+    .ln { fill: none; stroke: #000000; stroke-linejoin: miter; }
+    @media (prefers-color-scheme: dark) {
+      .ln { stroke: #ffffff; }
+    }
+  </style>
+  <defs>
+    <clipPath id="hexRing"><path clip-rule="evenodd" d="M 512.00 132.00 L 841.09 322.00 L 841.09 702.00 L 512.00 892.00 L 182.91 702.00 L 182.91 322.00 Z M 512.00 322.00 L 676.54 417.00 L 676.54 607.00 L 512.00 702.00 L 347.46 607.00 L 347.46 417.00 Z"/></clipPath>
+  </defs>
+  <g clip-path="url(#hexRing)">
+    <polygon points="27.03,42.00 1161.52,697.00 1217.52,600.01 83.03,-54.99" class="ln" stroke-width="26"/><polygon points="676.54,-143.00 676.54,1167.00 788.54,1167.00 788.54,-143.00" class="ln" stroke-width="26"/><polygon points="1161.52,327.00 27.03,982.00 83.03,1078.99 1217.52,423.99" class="ln" stroke-width="26"/><polygon points="996.97,982.00 -137.52,327.00 -193.52,423.99 940.97,1078.99" class="ln" stroke-width="26"/><polygon points="347.46,1167.00 347.46,-143.00 235.46,-143.00 235.46,1167.00" class="ln" stroke-width="26"/><polygon points="-137.52,697.00 996.97,42.00 940.97,-54.99 -193.52,600.01" class="ln" stroke-width="26"/>
+  </g>
+  <path fill-rule="evenodd" d="M 512.00 132.00 L 841.09 322.00 L 841.09 702.00 L 512.00 892.00 L 182.91 702.00 L 182.91 322.00 Z M 512.00 322.00 L 676.54 417.00 L 676.54 607.00 L 512.00 702.00 L 347.46 607.00 L 347.46 417.00 Z" class="ln" stroke-width="30"/>
+</svg>

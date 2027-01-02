@@ -1,0 +1,70 @@
+name: Build iOS App (.ipa)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies and build web bundle
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Sync Capacitor iOS project
+        run: bun x cap sync ios
+
+      - name: Read app version
+        id: version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "name=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build unsigned iOS app archive
+        working-directory: ios/App
+        run: |
+          if [ -f Podfile ]; then
+            pod install --repo-update || pod install
+          fi
+          if [ -d App.xcworkspace ]; then
+            xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          else
+            xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          fi
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH=$(find ios/App/build -type d -name "App.app" | head -n 1)
+          echo "Found app: $APP_PATH"
+          mkdir -p ipa_out/Payload
+          cp -r "$APP_PATH" ipa_out/Payload/App.app
+          cd ipa_out && zip -r "../Liqueno-v${{ steps.version.outputs.name }}-unsigned.ipa" Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: liqueno-ios-unsigned-ipa
+          path: Liqueno-v${{ steps.version.outputs.name }}-unsigned.ipa
+
+      - name: Attach IPA to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.name }}
+          name: Liqueno v${{ steps.version.outputs.name }}
+          make_latest: "true"
+          files: Liqueno-v${{ steps.version.outputs.name }}-unsigned.ipa

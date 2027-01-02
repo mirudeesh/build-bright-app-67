@@ -1,4 +1,4 @@
-const CACHE_NAME = "liqueno-app-v5";
+const CACHE_NAME = "liqueno-app-v6";
 const OFFLINE_URL = "/offline.html";
 const PRECACHE_URLS = [
   OFFLINE_URL,
@@ -6,7 +6,8 @@ const PRECACHE_URLS = [
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/icons/apple-touch-icon.png",
-  "/favicon.png?v=7",
+  "/favicon.svg?v=8",
+  "/favicon.png?v=8",
 ];
 
 self.addEventListener("install", (event) => {
@@ -16,6 +17,17 @@ self.addEventListener("install", (event) => {
       .then((cache) => cache.addAll(PRECACHE_URLS))
       .then(() => self.skipWaiting())
   );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+  if (event.data && event.data.type === "CLEAR_CACHES") {
+    event.waitUntil(
+      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+    );
+  }
 });
 
 self.addEventListener("activate", (event) => {
@@ -43,12 +55,13 @@ self.addEventListener("fetch", (event) => {
   // Never intercept cross-origin requests (Firebase, Firestore, Cloudflare Worker, fonts)
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API, health checks, or Firebase Auth reverse-proxy paths
+  // Never cache API, health checks, version manifests, or Firebase Auth reverse-proxy paths
   if (
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/__/auth/") ||
     url.pathname.startsWith("/__/firebase/") ||
-    url.pathname === "/health"
+    url.pathname === "/health" ||
+    url.pathname === "/version.json"
   ) {
     return;
   }

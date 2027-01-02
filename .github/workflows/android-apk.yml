@@ -58,19 +58,20 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.name }}
-          name: Liqueno Android APK v${{ steps.version.outputs.name }}
+          name: Liqueno v${{ steps.version.outputs.name }}
           files: liqueno-v${{ steps.version.outputs.name }}.apk
           make_latest: "true"
           body: |
-            Direct download for Liqueno Android APK **v${{ steps.version.outputs.name }}**.
+            Cross-platform release **v${{ steps.version.outputs.name }}** of Liqueno (Android, iOS, Windows, macOS, and Linux).
 
             ### What's included
-            - New **Liquid Wave** app icon & brand logo (no letter L).
-            - Added **Qwen 4 35B-A3B** model via NVIDIA NIM (vision, coding, reasoning & 1M context).
-            - Fixed **Continue with Google** inside the Android APK via secure Chrome Custom Tab + PKCE handoff.
-            - Runtime microphone permission request (`RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS`) on launch + Android 11+ speech recognition query.
-            - Synced with latest live features on `https://liqueno.cloud.run`.
+            - **Black Line Hexagon** logo with **transparent adaptive browser tab icon** (black lines on light tabs, white lines on dark tabs).
+            - **Direct in-app updates** — live web/PWA/mobile reload banner + native desktop auto-updater (`electron-updater` via GitHub Releases).
+            - **Cross-platform builds** attached to this release: Android (`.apk`), iOS sideload (`.ipa`), Windows (`.exe`), macOS (`.dmg`/`.zip`), and Linux (`.AppImage`/`.deb`).
+            - Runtime microphone permission & Chrome Custom Tab Google Sign-In on mobile.
 
-            ### How to install
-            1. Tap **liqueno-v${{ steps.version.outputs.name }}.apk** below to download it directly to your Android phone.
-            2. Open the downloaded APK and tap **Update** / **Install**.
+            ### How to install / update
+            - **Android:** Download `liqueno-v${{ steps.version.outputs.name }}.apk` and tap **Update / Install**.
+            - **iOS:** Use Safari **Share → Add to Home Screen** (recommended) or sideload `Liqueno-v${{ steps.version.outputs.name }}-unsigned.ipa` via AltStore / Sideloadly.
+            - **Windows / macOS / Linux:** Download the matching installer below; future updates download & restart directly inside the app.
+            - **Web / PWA:** Open `https://liqueno.cloud.run` — updates apply automatically in-app.

@@ -7,6 +7,7 @@ import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { ArrowLeft, Moon, Sun, Monitor, Bell, Shield, Globe, Trash2, Volume2, Play, Square, KeyRound, Cpu, Sparkles, Activity, Loader2, Smartphone, Download, CheckCircle2, Mic } from "lucide-react";
 import { usePwaInstall } from "@/hooks/usePwaInstall";
+import { AppsAndUpdatesCard } from "@/components/AppsAndUpdatesCard";
 import {
   DEFAULT_VOICE_LANGUAGE,
   DEVICE_VOICE_KEY,
@@ -349,58 +350,12 @@ const Settings = () => {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="flex items-center gap-2">
-                <Smartphone className="h-5 w-5" />
-                Mobile App (Android &amp; iOS)
-              </span>
-              {isInstalled && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="h-3 w-3" />
-                  Installed
-                </span>
-              )}
-            </CardTitle>
-            <CardDescription>
-              Install Liqueno on your phone&apos;s home screen for a full-screen app experience with no app store required.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {isInstalled ? (
-              <p className="text-sm text-muted-foreground">
-                You&apos;re using the installed Liqueno app.
-              </p>
-            ) : canInstallPrompt ? (
-              <Button
-                type="button"
-                className="w-full gap-2"
-                onClick={async () => {
-                  const outcome = await promptInstall();
-                  if (outcome === "accepted") {
-                    toast({ description: "Liqueno app installed on your device!" });
-                  }
-                }}
-              >
-                <Download className="h-4 w-4" />
-                Install Liqueno App
-              </Button>
-            ) : isIos ? (
-              <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground space-y-1">
-                <p className="font-medium text-foreground">Install on iPhone / iPad (Safari)</p>
-                <p>1. Tap the <strong>Share</strong> button at the bottom of Safari.</p>
-                <p>2. Scroll down and tap <strong>Add to Home Screen</strong> → <strong>Add</strong>.</p>
-              </div>
-            ) : (
-              <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground space-y-1">
-                <p className="font-medium text-foreground">Install on Android or iOS</p>
-                <p><strong>Android (Chrome):</strong> Tap the <strong>⋮</strong> menu → <strong>Install app</strong> / <strong>Add to Home screen</strong>.</p>
-                <p><strong>iPhone (Safari):</strong> Tap <strong>Share</strong> → <strong>Add to Home Screen</strong>.</p>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        <AppsAndUpdatesCard
+          canInstallPrompt={canInstallPrompt}
+          isInstalled={isInstalled}
+          isIos={isIos}
+          promptInstall={promptInstall}
+        />
 
         <Card>
           <CardHeader>

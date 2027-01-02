@@ -21,3 +21,4 @@ drizzle/
 package-lock.json
 android/
 ios/
+desktop/
