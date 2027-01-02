@@ -1,4 +1,4 @@
-const CACHE_NAME = "liqueno-app-v2";
+const CACHE_NAME = "liqueno-app-v3";
 const OFFLINE_URL = "/offline.html";
 const PRECACHE_URLS = [
   OFFLINE_URL,
@@ -6,7 +6,7 @@ const PRECACHE_URLS = [
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/icons/apple-touch-icon.png",
-  "/favicon.png?v=3",
+  "/favicon.png?v=5",
 ];
 
 self.addEventListener("install", (event) => {
