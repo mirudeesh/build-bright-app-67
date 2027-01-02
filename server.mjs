@@ -48,6 +48,54 @@ function getDeepSeekTarget() {
   }
   return null;
 }
+
+const CODING_REGEX =
+  /```|\b(code|coding|program|script|function|class|refactor|debug|traceback|stack\s*trace|syntax\s*error|compile|algorithm|leetcode|regex|sql|query|typescript|javascript|python|java|rust|golang|c\+\+|html|css|react|nextjs|node\.js|express|api\s*endpoint|webhook|dockerfile|docker|kubernetes|schema|unit\s*test|playwright|jest|vitest|fix\s+(this|my)\s+(bug|error|code)|build\s+an?\s+(app|website|api|bot|script|tool))\b/i;
+
+const REASONING_REGEX =
+  /\b(prove|proof|derive|solve|equation|calculus|integral|derivative|differential|matrix|probability|statistics|theorem|physics|chemistry|stoichiometry|logic\s*puzzle|riddle|step[\s-]by[\s-]step|reason\s+through|deep\s+analysis|analyze\s+in\s+detail|compare\s+in\s+detail|trade[\s-]?offs?|time\s+complexity|space\s+complexity|big[\s-]?o|system\s+design|architecture)\b/i;
+
+function extractLatestUserText(messages) {
+  if (!Array.isArray(messages)) return "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role !== "user") continue;
+    if (typeof msg.content === "string") return msg.content;
+    if (Array.isArray(msg.content)) {
+      return msg.content
+        .filter((p) => p?.type === "text" && typeof p.text === "string")
+        .map((p) => p.text)
+        .join("\n");
+    }
+  }
+  return "";
+}
+
+function resolveAutoModel(messages, mode, think) {
+  if (mode === "search") return { model: "auto", route: "auto-search", useThinking: think };
+  const latestText = extractLatestUserText(messages);
+  const isCoding = mode === "code" || CODING_REGEX.test(latestText);
+  const isReasoning = think || REASONING_REGEX.test(latestText);
+
+  if (isCoding || isReasoning) {
+    if (getDeepSeekTarget()) {
+      return {
+        model: "deepseek",
+        route: isReasoning ? "auto-deepseek-reasoning" : "auto-deepseek-code",
+        useThinking: think || isReasoning,
+      };
+    }
+    if (process.env.NVIDIA_API_KEY) {
+      return { model: "qwen4", route: "auto-qwen4-fallback", useThinking: think || isReasoning };
+    }
+    return { model: "auto", route: "auto-gemini", useThinking: think || isReasoning };
+  }
+
+  if (process.env.NVIDIA_API_KEY) {
+    return { model: "qwen4", route: "auto-qwen4-fast", useThinking: false };
+  }
+  return { model: "auto", route: "auto-gemini", useThinking: think };
+}
 const VOICE_PROFILES = {
   rachel: { geminiVoice: "Kore", style: "calm, warm, natural studio narrator, conversational and clear", elevenLabsId: "21m00Tcm4TlvDq8ikWAM" },
   adam: { geminiVoice: "Charon", style: "deep, resonant, composed, cinematic male narrator", elevenLabsId: "pNInz6obpgDQGcFmaJgB" },
@@ -375,10 +423,17 @@ async function handleChat(req, res) {
     return;
   }
 
-  const think = Boolean(body.think);
+  const rawThink = Boolean(body.think);
   const rawMode = typeof body.mode === "string" ? body.mode : "default";
   const mode = ALLOWED_MODES.has(rawMode) ? rawMode : "default";
   const requestedModel = typeof body.model === "string" ? body.model : "auto";
+  const autoDecision =
+    requestedModel === "auto"
+      ? resolveAutoModel(body.messages, mode, rawThink)
+      : { model: requestedModel, route: requestedModel, useThinking: rawThink };
+  let effectiveModel = autoDecision.model;
+  const routeTag = autoDecision.route;
+  const think = autoDecision.useThinking;
   const rawLang = typeof body.preferredLanguage === "string"
     ? body.preferredLanguage.toLowerCase().split("-")[0]
     : "en";
@@ -418,8 +473,8 @@ async function handleChat(req, res) {
   const maxOutputTokens = think ? 2048 : 1024;
   let fallbackHeader = "";
 
-  const deepSeekTarget = requestedModel === "deepseek" ? getDeepSeekTarget() : null;
-  if (requestedModel === "deepseek" && mode !== "search") {
+  const deepSeekTarget = effectiveModel === "deepseek" ? getDeepSeekTarget() : null;
+  if (effectiveModel === "deepseek" && mode !== "search") {
     if (deepSeekTarget) {
       try {
         const dsResp = await fetch(deepSeekTarget.url, {
@@ -448,6 +503,7 @@ async function handleChat(req, res) {
             "Cache-Control": "no-cache, no-transform",
             Connection: "keep-alive",
             "X-Liqueno-Model": deepSeekTarget.model,
+            "X-Liqueno-Route": routeTag,
           });
           const reader = dsResp.body.getReader();
           const decoder = new TextDecoder();
@@ -481,21 +537,29 @@ async function handleChat(req, res) {
           }
           return;
         }
-        if (!geminiApiKey) {
+        if (requestedModel === "auto" && nvidiaApiKey) {
+          effectiveModel = "qwen4";
+        } else if (!geminiApiKey) {
           sendJson(res, dsResp.status === 429 ? 429 : 502, {
             error: "DeepSeek is unavailable right now. Please try again.",
           });
           return;
+        } else {
+          fallbackHeader = "gemini";
         }
-        fallbackHeader = "gemini";
       } catch (err) {
         console.error("DeepSeek request failed:", err);
-        if (!geminiApiKey) {
+        if (requestedModel === "auto" && nvidiaApiKey) {
+          effectiveModel = "qwen4";
+        } else if (!geminiApiKey) {
           sendJson(res, 502, { error: "DeepSeek is unavailable right now. Please try again." });
           return;
+        } else {
+          fallbackHeader = "gemini";
         }
-        fallbackHeader = "gemini";
       }
+    } else if (requestedModel === "auto" && nvidiaApiKey) {
+      effectiveModel = "qwen4";
     } else if (!geminiApiKey) {
       sendJson(res, 503, { error: "DeepSeek API key is not configured yet." });
       return;
@@ -504,8 +568,8 @@ async function handleChat(req, res) {
     }
   }
 
-  const nvidiaSpec = Object.prototype.hasOwnProperty.call(NVIDIA_MODELS, requestedModel)
-    ? NVIDIA_MODELS[requestedModel]
+  const nvidiaSpec = Object.prototype.hasOwnProperty.call(NVIDIA_MODELS, effectiveModel)
+    ? NVIDIA_MODELS[effectiveModel]
     : null;
 
   if (nvidiaSpec && mode !== "search") {
@@ -539,6 +603,7 @@ async function handleChat(req, res) {
             "Cache-Control": "no-cache, no-transform",
             Connection: "keep-alive",
             "X-Liqueno-Model": targetSpec.id,
+            "X-Liqueno-Route": routeTag,
           });
           const reader = nvidiaResp.body.getReader();
           const decoder = new TextDecoder();

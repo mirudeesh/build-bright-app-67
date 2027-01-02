@@ -101,6 +101,54 @@ const NVIDIA_MODELS = {
   },
 };
 
+const CODING_REGEX =
+  /```|\b(code|coding|program|script|function|class|refactor|debug|traceback|stack\s*trace|syntax\s*error|compile|algorithm|leetcode|regex|sql|query|typescript|javascript|python|java|rust|golang|c\+\+|html|css|react|nextjs|node\.js|express|api\s*endpoint|webhook|dockerfile|docker|kubernetes|schema|unit\s*test|playwright|jest|vitest|fix\s+(this|my)\s+(bug|error|code)|build\s+an?\s+(app|website|api|bot|script|tool))\b/i;
+
+const REASONING_REGEX =
+  /\b(prove|proof|derive|solve|equation|calculus|integral|derivative|differential|matrix|probability|statistics|theorem|physics|chemistry|stoichiometry|logic\s*puzzle|riddle|step[\s-]by[\s-]step|reason\s+through|deep\s+analysis|analyze\s+in\s+detail|compare\s+in\s+detail|trade[\s-]?offs?|time\s+complexity|space\s+complexity|big[\s-]?o|system\s+design|architecture)\b/i;
+
+function extractLatestUserText(messages) {
+  if (!Array.isArray(messages)) return "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role !== "user") continue;
+    if (typeof msg.content === "string") return msg.content;
+    if (Array.isArray(msg.content)) {
+      return msg.content
+        .filter((p) => p?.type === "text" && typeof p.text === "string")
+        .map((p) => p.text)
+        .join("\n");
+    }
+  }
+  return "";
+}
+
+function resolveAutoModel(messages, mode, think, env) {
+  if (mode === "search") return { model: "auto", route: "auto-search", useThinking: think };
+  const latestText = extractLatestUserText(messages);
+  const isCoding = mode === "code" || CODING_REGEX.test(latestText);
+  const isReasoning = think || REASONING_REGEX.test(latestText);
+
+  if (isCoding || isReasoning) {
+    if (getDeepSeekTarget(env)) {
+      return {
+        model: "deepseek",
+        route: isReasoning ? "auto-deepseek-reasoning" : "auto-deepseek-code",
+        useThinking: think || isReasoning,
+      };
+    }
+    if (env.NVIDIA_API_KEY) {
+      return { model: "qwen4", route: "auto-qwen4-fallback", useThinking: think || isReasoning };
+    }
+    return { model: "auto", route: "auto-gemini", useThinking: think || isReasoning };
+  }
+
+  if (env.NVIDIA_API_KEY) {
+    return { model: "qwen4", route: "auto-qwen4-fast", useThinking: false };
+  }
+  return { model: "auto", route: "auto-gemini", useThinking: think };
+}
+
 const VOICE_PROFILES = {
   rachel: {
     geminiVoice: "Kore",
@@ -779,10 +827,17 @@ async function handleChat(request, env, origin) {
     return jsonResponse({ error: "Message cannot be empty." }, 400, origin);
   }
 
-  const think = Boolean(body?.think);
+  const rawThink = Boolean(body?.think);
   const rawMode = typeof body?.mode === "string" ? body.mode : "default";
   const mode = ALLOWED_MODES.has(rawMode) ? rawMode : "default";
   const requestedModel = typeof body?.model === "string" ? body.model : "auto";
+  const autoDecision =
+    requestedModel === "auto"
+      ? resolveAutoModel(body?.messages, mode, rawThink, env)
+      : { model: requestedModel, route: requestedModel, useThinking: rawThink };
+  let effectiveModel = autoDecision.model;
+  const routeTag = autoDecision.route;
+  const think = autoDecision.useThinking;
   const rawLang =
     typeof body?.preferredLanguage === "string"
       ? body.preferredLanguage.toLowerCase().split("-")[0]
@@ -827,8 +882,8 @@ async function handleChat(request, env, origin) {
   let fallbackHeader = "";
   let fallbackCode = "";
 
-  // Route to DeepSeek V4.1 Flash (direct DeepSeek API or OpenRouter) when requested
-  if (requestedModel === "deepseek" && mode !== "search") {
+  // Route to DeepSeek V4.1 Flash (direct DeepSeek API or OpenRouter) when requested or smart-routed
+  if (effectiveModel === "deepseek" && mode !== "search") {
     const deepSeekTarget = getDeepSeekTarget(env);
     if (deepSeekTarget) {
       try {
@@ -856,7 +911,10 @@ async function handleChat(request, env, origin) {
           DEEPSEEK_TIMEOUT_MS
         );
         if (dsResp.ok && dsResp.body) {
-          return streamOpenAiSse(dsResp, origin, { "X-Liqueno-Model": deepSeekTarget.model });
+          return streamOpenAiSse(dsResp, origin, {
+            "X-Liqueno-Model": deepSeekTarget.model,
+            "X-Liqueno-Route": routeTag,
+          });
         }
         const errBody = await dsResp.text().catch(() => "");
         console.error("DeepSeek upstream error:", deepSeekTarget.provider, dsResp.status, errBody.slice(0, 200));
@@ -866,7 +924,9 @@ async function handleChat(request, env, origin) {
         console.error("DeepSeek upstream exception:", deepSeekTarget.provider, isAbort ? "timeout" : "network");
         fallbackCode = isAbort ? `${deepSeekTarget.provider}_timeout` : `${deepSeekTarget.provider}_error`;
       }
-      if (!env.GEMINI_API_KEY) {
+      if (requestedModel === "auto" && env.NVIDIA_API_KEY) {
+        effectiveModel = "qwen4";
+      } else if (!env.GEMINI_API_KEY) {
         const status =
           fallbackCode.endsWith("_429") ? 429 : fallbackCode.endsWith("_402") ? 402 : 502;
         return jsonResponse(
@@ -881,8 +941,11 @@ async function handleChat(request, env, origin) {
           status,
           origin
         );
+      } else {
+        fallbackHeader = "gemini";
       }
-      fallbackHeader = "gemini";
+    } else if (requestedModel === "auto" && env.NVIDIA_API_KEY) {
+      effectiveModel = "qwen4";
     } else if (!env.GEMINI_API_KEY) {
       return jsonResponse(
         { error: "DeepSeek API key is not configured yet. Add DEEPSEEK_API_KEY or OPENROUTER_API_KEY." },
@@ -895,16 +958,16 @@ async function handleChat(request, env, origin) {
     }
   }
 
-  // Route to NVIDIA Nemotron NIM when requested and NVIDIA_API_KEY is configured
-  const nvidiaSpec = Object.prototype.hasOwnProperty.call(NVIDIA_MODELS, requestedModel)
-    ? NVIDIA_MODELS[requestedModel]
+  // Route to NVIDIA NIM (Qwen 4 & Nemotron) when requested or smart-routed and NVIDIA_API_KEY is configured
+  const nvidiaSpec = Object.prototype.hasOwnProperty.call(NVIDIA_MODELS, effectiveModel)
+    ? NVIDIA_MODELS[effectiveModel]
     : null;
 
   if (nvidiaSpec && mode !== "search") {
     if (env.NVIDIA_API_KEY) {
       const attemptKeys = [];
       const firstKey =
-        built.hasImage && !nvidiaSpec.supportsVision ? "nemotron-super" : requestedModel;
+        built.hasImage && !nvidiaSpec.supportsVision ? "nemotron-super" : effectiveModel;
       attemptKeys.push(firstKey);
       for (const fbKey of NVIDIA_MODELS[firstKey].fallbacks || []) {
         if (!attemptKeys.includes(fbKey) && (!built.hasImage || NVIDIA_MODELS[fbKey].supportsVision)) {
@@ -955,7 +1018,10 @@ async function handleChat(request, env, origin) {
             nvidiaResp = await callNvidia(false);
           }
           if (nvidiaResp.ok && nvidiaResp.body) {
-            const extraHeaders = { "X-Liqueno-Model": targetSpec.id };
+            const extraHeaders = {
+              "X-Liqueno-Model": targetSpec.id,
+              "X-Liqueno-Route": routeTag,
+            };
             if (i > 0) {
               extraHeaders["X-Liqueno-Fallback"] = key;
               extraHeaders["X-Liqueno-Fallback-Code"] = fallbackCode || "nvidia_error";

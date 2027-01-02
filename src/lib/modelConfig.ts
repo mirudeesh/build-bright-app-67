@@ -26,11 +26,11 @@ export const DEFAULT_AI_MODEL_ID: LiquenoModelId = "auto";
 export const AI_MODELS: LiquenoModelOption[] = [
   {
     id: "auto",
-    name: "Auto (Gemini)",
+    name: "Auto (Smart)",
     shortName: "Auto",
     provider: "gemini",
-    description: "Fast & multimodal default (no extra key needed)",
-    badge: "Default",
+    description: "Qwen 4 for fast replies · DeepSeek V4.1 for coding & reasoning",
+    badge: "Smart",
     supportsVision: true,
   },
   {
