@@ -1,7 +1,7 @@
 {
   "name": "liqueno-desktop",
   "productName": "Liqueno",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Liqueno AI desktop app for Windows, macOS, and Linux with direct in-app updates.",
   "homepage": "https://liqueno.cloud.run",
   "author": "Mirudeesh <mirudeesh@users.noreply.github.com>",

@@ -75,4 +75,4 @@ Contributions are warmly welcomed! Please read:
 ## License & Trademarks
 
 - Source code is licensed under the **Apache License, Version 2.0** — see [LICENSE](./LICENSE).
-- The **Liqueno** name, wordmark, Black Line Hexagon logo, favicons, app icons, and branding assets are **not** licensed under Apache 2.0 and remain exclusively reserved by **Mirudeesh** — see [NOTICE](./NOTICE).
+- The **Liqueno** name, wordmark, Nova Spark logo, favicons, app icons, and branding assets are **not** licensed under Apache 2.0 and remain exclusively reserved by **Mirudeesh** — see [NOTICE](./NOTICE).

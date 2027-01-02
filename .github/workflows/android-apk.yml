@@ -65,7 +65,7 @@ jobs:
             Cross-platform release **v${{ steps.version.outputs.name }}** of Liqueno (Android, iOS, Windows, macOS, and Linux).
 
             ### What's included
-            - **Black Line Hexagon** logo with **transparent adaptive browser tab icon** (black lines on light tabs, white lines on dark tabs).
+            - **Nova Spark** logo (12-ray hollow sunburst — black on crisp white app icon, **transparent adaptive browser tab icon**).
             - **Direct in-app updates** — live web/PWA/mobile reload banner + native desktop auto-updater (`electron-updater` via GitHub Releases).
             - **Cross-platform builds** attached to this release: Android (`.apk`), iOS sideload (`.ipa`), Windows (`.exe`), macOS (`.dmg`/`.zip`), and Linux (`.AppImage`/`.deb`).
             - Runtime microphone permission & Chrome Custom Tab Google Sign-In on mobile.
