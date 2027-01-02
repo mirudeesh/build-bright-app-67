@@ -1,0 +1,32 @@
+name: Welcome First-Time Contributors
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Welcome message
+        uses: actions/first-interaction@v1
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          issue-message: |
+            Thanks for opening your first issue on **Liqueno**! 👋
+
+            - If this is a bug, feel free to share steps to reproduce and your platform (web / Android APK).
+            - Never paste API keys, tokens, or `.env` values in issues.
+            - Check out [CONTRIBUTING.md](https://github.com/mirudeesh/build-bright-app-67/blob/main/CONTRIBUTING.md) if you'd like to help fix it!
+          pr-message: |
+            Thanks for your first pull request to **Liqueno**! 🎉
+
+            A maintainer will review your changes soon. In the meantime, please confirm that:
+            - `bun x tsc --noEmit -p tsconfig.app.json` and `bun run build` pass (CI will also check this automatically).
+            - No API keys, `.env` files, or secrets are included.
