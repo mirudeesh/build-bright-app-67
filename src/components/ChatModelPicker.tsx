@@ -11,6 +11,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   AI_MODEL_KEY,
+  AUTO_ROUTE_EVENT,
+  describeAutoRoute,
   ENABLED_MODELS_KEY,
   getEnabledModels,
   getModelOption,
@@ -30,20 +32,29 @@ const ChatModelPicker = ({ onManageModels }: ChatModelPickerProps) => {
   const { toast } = useToast();
   const [selectedId, setSelectedId] = useState<LiquenoModelId>(getStoredModelId);
   const [enabledModels, setEnabledModels] = useState<LiquenoModelOption[]>(getEnabledModels);
+  const [lastAutoRoute, setLastAutoRoute] = useState<string | null>(null);
 
   useEffect(() => {
     const sync = () => {
       setEnabledModels(getEnabledModels());
-      setSelectedId(getStoredModelId());
+      const next = getStoredModelId();
+      setSelectedId(next);
+      if (next !== "auto") setLastAutoRoute(null);
     };
     const handleStorage = (e: StorageEvent) => {
       if (e.key === AI_MODEL_KEY || e.key === ENABLED_MODELS_KEY) sync();
     };
+    const handleAutoRoute = (e: Event) => {
+      const route = (e as CustomEvent<{ route?: string }>).detail?.route;
+      if (typeof route === "string" && route) setLastAutoRoute(route);
+    };
     window.addEventListener(MODELS_CHANGED_EVENT, sync);
     window.addEventListener("storage", handleStorage);
+    window.addEventListener(AUTO_ROUTE_EVENT, handleAutoRoute);
     return () => {
       window.removeEventListener(MODELS_CHANGED_EVENT, sync);
       window.removeEventListener("storage", handleStorage);
+      window.removeEventListener(AUTO_ROUTE_EVENT, handleAutoRoute);
     };
   }, []);
 
@@ -52,8 +63,15 @@ const ChatModelPicker = ({ onManageModels }: ChatModelPickerProps) => {
     enabledModels[0] ||
     getModelOption(selectedId);
 
+  const autoInfo = activeModel.id === "auto" ? describeAutoRoute(lastAutoRoute) : null;
+  const triggerLabel = autoInfo ? `Auto · ${autoInfo.modelShort}` : activeModel.shortName;
+  const triggerTitle = autoInfo
+    ? `Auto → ${autoInfo.modelShort} (${autoInfo.reason})`
+    : `Model: ${activeModel.name}`;
+
   const handleSelect = (model: LiquenoModelOption) => {
     setSelectedId(model.id);
+    if (model.id !== "auto") setLastAutoRoute(null);
     setStoredModelId(model.id);
     toast({
       description: model.limited
@@ -70,11 +88,11 @@ const ChatModelPicker = ({ onManageModels }: ChatModelPickerProps) => {
           variant="ghost"
           size="sm"
           aria-label="Switch AI model"
-          title={`Model: ${activeModel.name}`}
-          className="h-9 rounded-full gap-1.5 px-2.5 md:px-3 text-muted-foreground hover:text-foreground border border-border/60 bg-muted/40 max-w-[165px]"
+          title={triggerTitle}
+          className="h-9 rounded-full gap-1.5 px-2.5 md:px-3 text-muted-foreground hover:text-foreground border border-border/60 bg-muted/40 max-w-[185px]"
         >
           <Cpu className="h-3.5 w-3.5 shrink-0" />
-          <span className="text-xs font-medium truncate">{activeModel.shortName}</span>
+          <span className="text-xs font-medium truncate">{triggerLabel}</span>
           {activeModel.limited && (
             <span className="hidden sm:inline-block h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0" />
           )}

@@ -551,6 +551,10 @@ export const useChat = (userId?: string | null, isIncognito = false) => {
 
       const fallbackTarget = response.headers.get("X-Liqueno-Fallback");
       const fallbackCode = response.headers.get("X-Liqueno-Fallback-Code");
+      const autoRoute = response.headers.get("X-Liqueno-Route");
+      if (selectedModel.id === "auto" && autoRoute && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("liqueno:auto-route", { detail: { route: autoRoute } }));
+      }
       if (fallbackTarget && (selectedModel.provider === "nvidia" || selectedModel.provider === "deepseek")) {
         const targetLabel =
           fallbackTarget === "gemini"

@@ -1,5 +1,6 @@
 export type LiquenoModelId =
   | "auto"
+  | "gemini"
   | "deepseek"
   | "qwen4"
   | "nemotron-lightning"
@@ -11,7 +12,7 @@ export interface LiquenoModelOption {
   id: LiquenoModelId;
   name: string;
   shortName: string;
-  provider: "gemini" | "nvidia" | "deepseek";
+  provider: "auto" | "gemini" | "nvidia" | "deepseek";
   description: string;
   badge?: string;
   supportsVision: boolean;
@@ -21,16 +22,52 @@ export interface LiquenoModelOption {
 export const AI_MODEL_KEY = "liqueno_ai_model";
 export const ENABLED_MODELS_KEY = "liqueno_enabled_models";
 export const MODELS_CHANGED_EVENT = "liqueno:models-changed";
+export const AUTO_ROUTE_EVENT = "liqueno:auto-route";
 export const DEFAULT_AI_MODEL_ID: LiquenoModelId = "auto";
+
+export function describeAutoRoute(route?: string | null): { modelShort: string; reason: string } | null {
+  switch (route) {
+    case "auto-qwen4-fast":
+      return { modelShort: "Qwen 4", reason: "fast reply" };
+    case "auto-qwen4-fallback":
+      return { modelShort: "Qwen 4", reason: "fallback" };
+    case "auto-deepseek-code":
+      return { modelShort: "DeepSeek", reason: "coding" };
+    case "auto-deepseek-reasoning":
+      return { modelShort: "DeepSeek", reason: "reasoning" };
+    case "auto-gemini-search":
+    case "auto-search":
+      return { modelShort: "Gemini", reason: "search" };
+    case "auto-gemini-write":
+      return { modelShort: "Gemini", reason: "writing" };
+    case "auto-gemini-image":
+      return { modelShort: "Gemini", reason: "image prompt" };
+    case "auto-gemini-vision":
+      return { modelShort: "Gemini", reason: "vision" };
+    case "auto-gemini":
+      return { modelShort: "Gemini", reason: "default" };
+    default:
+      return null;
+  }
+}
 
 export const AI_MODELS: LiquenoModelOption[] = [
   {
     id: "auto",
     name: "Auto (Smart)",
     shortName: "Auto",
-    provider: "gemini",
-    description: "Qwen 4 for fast replies · DeepSeek V4.1 for coding & reasoning",
+    provider: "auto",
+    description: "Picks Qwen 4 (fast), DeepSeek (coding & reasoning), or Gemini (search, writing & vision)",
     badge: "Smart",
+    supportsVision: true,
+  },
+  {
+    id: "gemini",
+    name: "Google Gemini",
+    shortName: "Gemini",
+    provider: "gemini",
+    description: "Fast multimodal, writing, web search & image prompts",
+    badge: "Google · VL",
     supportsVision: true,
   },
   {

@@ -55,6 +55,12 @@ const CODING_REGEX =
 const REASONING_REGEX =
   /\b(prove|proof|derive|solve|equation|calculus|integral|derivative|differential|matrix|probability|statistics|theorem|physics|chemistry|stoichiometry|logic\s*puzzle|riddle|step[\s-]by[\s-]step|reason\s+through|deep\s+analysis|analyze\s+in\s+detail|compare\s+in\s+detail|trade[\s-]?offs?|time\s+complexity|space\s+complexity|big[\s-]?o|system\s+design|architecture)\b/i;
 
+const SEARCH_REGEX =
+  /\b(latest|today'?s?|right\s+now|current\s+(price|news|weather|score|time|version)|breaking\s+news|who\s+won|news\s+(about|on)|weather\s+in|stock\s+price)\b/i;
+
+const WRITING_REGEX =
+  /\b(write\s+(an?|me)\s+(email|essay|letter|story|poem|blog|post|caption|bio|resume|cover\s+letter|speech|script|paragraph|article)|rewrite|paraphrase|proofread|grammar|summarize|summary|tldr|tl;dr|translate|draft\s+an?\s+(email|message|reply)|polish\s+(this|my))\b/i;
+
 function extractLatestUserText(messages) {
   if (!Array.isArray(messages)) return "";
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -71,11 +77,15 @@ function extractLatestUserText(messages) {
   return "";
 }
 
-function resolveAutoModel(messages, mode, think) {
-  if (mode === "search") return { model: "auto", route: "auto-search", useThinking: think };
+function resolveAutoModel(messages, mode, think, hasImage) {
+  if (mode === "search") return { model: "gemini", route: "auto-gemini-search", useThinking: think };
+  if (mode === "image") return { model: "gemini", route: "auto-gemini-image", useThinking: think };
+
   const latestText = extractLatestUserText(messages);
   const isCoding = mode === "code" || CODING_REGEX.test(latestText);
   const isReasoning = think || REASONING_REGEX.test(latestText);
+  const isSearch = SEARCH_REGEX.test(latestText);
+  const isWriting = mode === "write" || WRITING_REGEX.test(latestText);
 
   if (isCoding || isReasoning) {
     if (getDeepSeekTarget()) {
@@ -88,13 +98,25 @@ function resolveAutoModel(messages, mode, think) {
     if (process.env.NVIDIA_API_KEY) {
       return { model: "qwen4", route: "auto-qwen4-fallback", useThinking: think || isReasoning };
     }
-    return { model: "auto", route: "auto-gemini", useThinking: think || isReasoning };
+    return { model: "gemini", route: "auto-gemini", useThinking: think || isReasoning };
+  }
+
+  if (isSearch && process.env.GEMINI_API_KEY) {
+    return { model: "gemini", route: "auto-gemini-search", useThinking: false };
+  }
+
+  if (isWriting && process.env.GEMINI_API_KEY) {
+    return { model: "gemini", route: "auto-gemini-write", useThinking: false };
+  }
+
+  if (hasImage && process.env.GEMINI_API_KEY) {
+    return { model: "gemini", route: "auto-gemini-vision", useThinking: false };
   }
 
   if (process.env.NVIDIA_API_KEY) {
     return { model: "qwen4", route: "auto-qwen4-fast", useThinking: false };
   }
-  return { model: "auto", route: "auto-gemini", useThinking: think };
+  return { model: "gemini", route: "auto-gemini", useThinking: think };
 }
 const VOICE_PROFILES = {
   rachel: { geminiVoice: "Kore", style: "calm, warm, natural studio narrator, conversational and clear", elevenLabsId: "21m00Tcm4TlvDq8ikWAM" },
@@ -429,7 +451,7 @@ async function handleChat(req, res) {
   const requestedModel = typeof body.model === "string" ? body.model : "auto";
   const autoDecision =
     requestedModel === "auto"
-      ? resolveAutoModel(body.messages, mode, rawThink)
+      ? resolveAutoModel(body.messages, mode, rawThink, built.hasImage)
       : { model: requestedModel, route: requestedModel, useThinking: rawThink };
   let effectiveModel = autoDecision.model;
   const routeTag = autoDecision.route;
@@ -724,6 +746,7 @@ async function handleChat(req, res) {
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
     "X-Liqueno-Model": chosenModel,
+    "X-Liqueno-Route": routeTag,
   };
   if (fallbackHeader) sseHeaders["X-Liqueno-Fallback"] = fallbackHeader;
   res.writeHead(200, sseHeaders);

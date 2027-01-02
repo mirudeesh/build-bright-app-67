@@ -509,7 +509,15 @@ const Settings = () => {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    <SelectLabel>Default</SelectLabel>
+                    <SelectLabel>Smart Routing</SelectLabel>
+                    {AI_MODELS.filter((m) => m.provider === "auto").map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.name} — {m.description}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel>Google Gemini</SelectLabel>
                     {AI_MODELS.filter((m) => m.provider === "gemini").map((m) => (
                       <SelectItem key={m.id} value={m.id}>
                         {m.name} — {m.description}
